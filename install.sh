@@ -67,7 +67,7 @@ cat > "$APP_DIR/Contents/Info.plist" <<'PLIST'
 <dict>
   <key>CFBundleName</key><string>AITokenBar</string>
   <key>CFBundleDisplayName</key><string>AITokenBar</string>
-  <key>CFBundleIdentifier</key><string>local.aitokenbar.menubar</string>
+  <key>CFBundleIdentifier</key><string>local.aitokenbar.app</string>
   <key>CFBundleVersion</key><string>1</string>
   <key>CFBundleShortVersionString</key><string>0.1.0</string>
   <key>CFBundleExecutable</key><string>AITokenBar</string>

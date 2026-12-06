@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import ServiceManagement
 
 // MARK: - 本地化（加载 locales/*.json，按系统首选语言自动匹配，支持 AITOKENBAR_LANG 覆盖）
 
@@ -20,6 +21,7 @@ enum L10n {
         "list_sep": ", ",
         "pricing_at": "Pricing {d}", "updated_at": "Updated {t}",
         "no_data": "No data yet", "no_range": "No data in range",
+        "menu_refresh": "Refresh", "menu_login": "Launch at Login", "menu_quit": "Quit AITokenBar",
         "err_no_node": "Node.js not found", "err_missing": "Missing {s}",
         "err_launch": "Failed to launch node", "err_exit": "Exit code {c}",
     ]
@@ -466,6 +468,36 @@ final class DataStore {
     }
 }
 
+// MARK: - 开机自启
+
+enum LoginItem {
+    private static let initKey = "launchAtLoginInitialized"
+
+    static var isEnabled: Bool {
+        let s = SMAppService.mainApp.status
+        return s == .enabled || s == .requiresApproval
+    }
+
+    /// 首次启动默认开启开机自启；之后尊重用户在右键菜单或系统设置中的开关。
+    static func enableByDefaultIfNeeded() {
+        let d = UserDefaults.standard
+        guard !d.bool(forKey: initKey) else { return }
+        d.set(true, forKey: initKey)
+        if SMAppService.mainApp.status != .enabled {
+            try? SMAppService.mainApp.register()
+        }
+    }
+
+    static func toggle() {
+        UserDefaults.standard.set(true, forKey: initKey)
+        if isEnabled {
+            try? SMAppService.mainApp.unregister()
+        } else {
+            try? SMAppService.mainApp.register()
+        }
+    }
+}
+
 // MARK: - 状态栏
 
 final class StatusBar {
@@ -482,10 +514,11 @@ final class StatusBar {
 
     init() {
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        item.behavior = .terminationOnRemoval
+        // macOS Tahoe 下不要设 .terminationOnRemoval：Control Center 隐藏图标时会触发 1->0 变更导致进程被强杀。
         if let b = item.button {
             b.target = self
-            b.action = #selector(toggle)
+            b.action = #selector(handleClick)
+            b.sendAction(on: [.leftMouseUp, .rightMouseUp])
             b.font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular)
             b.imagePosition = .noImage
         }
@@ -514,6 +547,37 @@ final class StatusBar {
         let t = r.bucket
         b.title = "  \(Fmt.tokens(t.total))  ·  \(Fmt.money(t.cost))  "
         (popover?.contentViewController as? PopoverVC)?.reload()
+    }
+
+    @objc private func handleClick() {
+        if NSApp.currentEvent?.type == .rightMouseUp {
+            popover?.close()
+            let menu = NSMenu()
+            menu.addItem(withTitle: L10n.s("menu_refresh"), action: #selector(refreshNow), keyEquivalent: "r")
+            let login = NSMenuItem(title: L10n.s("menu_login"), action: #selector(toggleLogin), keyEquivalent: "")
+            login.state = LoginItem.isEnabled ? .on : .off
+            menu.addItem(login)
+            menu.addItem(.separator())
+            menu.addItem(withTitle: L10n.s("menu_quit"), action: #selector(quitApp), keyEquivalent: "q")
+            menu.items.forEach { $0.target = self }
+            item.menu = menu
+            item.button?.performClick(nil)
+            item.menu = nil
+            return
+        }
+        toggle()
+    }
+
+    @objc private func refreshNow() {
+        DataStore.shared.refresh()
+    }
+
+    @objc private func toggleLogin() {
+        LoginItem.toggle()
+    }
+
+    @objc private func quitApp() {
+        NSApp.terminate(nil)
     }
 
     @objc private func toggle() {
@@ -827,6 +891,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var bar: StatusBar?
 
     func applicationDidFinishLaunching(_ n: Notification) {
+        LoginItem.enableByDefaultIfNeeded()
         bar = StatusBar()
         // 每次启动后台做一次 ETag 条件检查（未变返回 304），常驻期间每 12 小时再查。
         DataStore.shared.refreshPricingInBackground(force: true)

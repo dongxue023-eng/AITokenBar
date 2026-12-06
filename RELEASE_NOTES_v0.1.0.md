@@ -61,6 +61,7 @@ All kinds of feedback are welcome — bug reports, feature requests, and request
 
 ### Notes
 
+- **Launch at login & right-click menu**: AITokenBar enables launch at login automatically on first launch (`SMAppService`). Left-click the menu bar readout to open the popover; **right-click** to **Refresh**, toggle **Launch at Login**, or **Quit AITokenBar**. After quitting, reopen it via Spotlight (`Command + Space` → `AITokenBar`), Applications, or `open -a AITokenBar`.
 - UI language follows your macOS language automatically (8 languages, no in-app switch). To change it for this app only: System Settings → General → Language & Region → per-app language; `AITOKENBAR_LANG` also works for previews. Restart the app after changing.
 
 - The 25 "implemented from public formats" parsers ship with fixture unit tests (34 tests, all passing) but have not all been verified on real machines — issue reports with real-world logs are very welcome.
@@ -121,6 +122,7 @@ All kinds of feedback are welcome — bug reports, feature requests, and request
 
 ### 说明
 
+- **默认开机自启与右键菜单**：首次启动会自动开启开机自启（原生 `SMAppService`）。左键点击菜单栏文字打开统计面板，**右键点击**可 **立即刷新**、开关 **开机自启** 或 **退出 AITokenBar**。退出后可通过聚焦搜索（`Command + 空格` 输入 `AITokenBar`）、在「应用程序」双击 `AITokenBar.app` 或终端执行 `open -a AITokenBar` 重新打开。
 - 界面语言跟随 macOS 系统语言自动切换（8 种语言，面板内没有切换按钮）。想单独给本 App 换语言：系统设置 → 通用 → 语言与地区 → 在「应用程序」里点 + 添加 AITokenBar 并指定语言；调试预览可用 `AITOKENBAR_LANG`。修改后需重启 App 生效。
 
 - 25 个「按公开格式实现」的解析器带有 fixture 单元测试（34 项全过），但尚未逐一真机验证 —— 非常欢迎带真实日志的 Issue 反馈。

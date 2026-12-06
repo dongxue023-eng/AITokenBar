@@ -77,6 +77,12 @@ cd AITokenBar
 3. Strip extended attributes and apply ad-hoc signing (`codesign --force --deep --sign -`)
 4. Launch `AITokenBar.app` (use `./install.sh --no-launch` to install without launching)
 
+### Usage: Launch at Login, Right-Click Menu & Reopening
+
+- **Launch at login by default**: automatically registers on first launch via native macOS `SMAppService`; toggle anytime from the **right-click menu** or **System Settings → General → Login Items & Extensions**.
+- **Left / right click**: left-click the menu bar readout to open the stats popover; **right-click** for the quick menu (**Refresh**, **Launch at Login** toggle, and **Quit AITokenBar**).
+- **Reopening after quitting**: press `Command + Space` and search `AITokenBar` in Spotlight, double-click `AITokenBar.app` in Applications, or run `open -a AITokenBar`.
+
 ### Useful manual commands
 
 ```bash

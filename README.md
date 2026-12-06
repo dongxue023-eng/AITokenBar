@@ -78,6 +78,12 @@ cd AITokenBar
 3. 清除扩展属性并执行 ad-hoc 签名（`codesign --force --deep --sign -`）
 4. 启动 `AITokenBar.app`（支持 `./install.sh --no-launch` 仅安装不启动）
 
+### 使用方式：开机自启、右键刷新与重启
+
+- **默认开机自启**：首次启动会自动注册开机自启（基于 macOS 原生 `SMAppService`），可在状态栏**右键菜单**或 **系统设置 → 通用 → 登录项与扩展** 中随时开关。
+- **左键 / 右键交互**：左键点击菜单栏文字打开统计面板；**右键点击**弹出快捷菜单，支持 **立即刷新**、**开机自启** 开关与 **退出 AITokenBar**。
+- **退出后重新打开**：按 `Command + 空格` 在聚焦搜索中输入 `AITokenBar` 回车、在「应用程序」双击 `AITokenBar.app`，或在终端执行 `open -a AITokenBar`。
+
 ### 常用手动命令
 
 ```bash
