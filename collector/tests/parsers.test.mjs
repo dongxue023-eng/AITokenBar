@@ -1,0 +1,854 @@
+// 解析器单元测试：每个 parser 用自造的 fixture 验证字段映射、去重与计费口径。
+// 运行：node --test collector/tests/
+//
+// 说明：除 antigravity / dsh / workbuddy 三个已在真机验证外，其余 parser 依据公开的
+// 实测格式文档实现，fixture 按该格式构造 —— 它们标记 verified: false，等社区真机反馈。
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import zlib from 'node:zlib';
+import { DatabaseSync } from 'node:sqlite';
+
+import { create as antigravity } from '../parsers/antigravity.mjs';
+import { create as dsh } from '../parsers/dsh.mjs';
+import { create as workbuddy } from '../parsers/workbuddy.mjs';
+import { create as claudeCode } from '../parsers/claude-code.mjs';
+import { create as codex } from '../parsers/codex.mjs';
+import { create as geminiCli } from '../parsers/gemini-cli.mjs';
+import { create as opencode } from '../parsers/opencode.mjs';
+import { create as zcode } from '../parsers/zcode.mjs';
+import { create as mimocode } from '../parsers/mimocode.mjs';
+import { create as stepCode } from '../parsers/step-code.mjs';
+import { create as cline } from '../parsers/cline.mjs';
+import { create as clineVscode, ALL_EXTENSIONS } from '../parsers/cline-vscode.mjs';
+import { create as kimi } from '../parsers/kimi.mjs';
+import { create as copilotCli } from '../parsers/copilot-cli.mjs';
+import { create as muse } from '../parsers/muse.mjs';
+import { create as minimaxCode } from '../parsers/minimax-code.mjs';
+import { create as pi } from '../parsers/pi.mjs';
+import { create as codebuddy } from '../parsers/codebuddy.mjs';
+import { create as qwenCode } from '../parsers/qwen-code.mjs';
+import { create as amp } from '../parsers/amp.mjs';
+import { create as grok } from '../parsers/grok.mjs';
+import { create as qoderCli } from '../parsers/qoder-cli.mjs';
+import { create as goose } from '../parsers/goose.mjs';
+import { create as zed } from '../parsers/zed.mjs';
+import { create as droid } from '../parsers/droid.mjs';
+import { createParsers, UNSUPPORTED } from '../parsers/index.mjs';
+
+function tmp() {
+  return fs.mkdtempSync(path.join(os.tmpdir(), 'aitokenbar-test-'));
+}
+
+function writeLines(file, objs) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, objs.map((o) => JSON.stringify(o)).join('\n') + '\n');
+}
+
+function writeJson(file, obj) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify(obj));
+}
+
+function sum(rows, key) {
+  return rows.reduce((a, r) => a + r[key], 0);
+}
+
+// ---------- Antigravity ----------
+
+test('antigravity: 只取 source=MODEL 的行，cache_read 与 input 分开', () => {
+  const root = tmp();
+  const f = path.join(root, 'antigravity', 'brain', 'u1', '.system_generated', 'logs', 'transcript.jsonl');
+  writeLines(f, [
+    { source: 'MODEL', created_at: '2026-12-01T10:00:00Z', model: 'gemini-4-hydrogen', input_tokens: 100, output_tokens: 20, cache_read_tokens: 900, step_index: 1 },
+    { source: 'USER', created_at: '2026-12-01T10:00:01Z', model: 'x', input_tokens: 5 },
+    { source: 'MODEL', created_at: '2026-12-01T10:00:02Z', model: 'gemini-4-neon', input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, step_index: 2 },
+  ]);
+  const p = antigravity({ GEMINI_DIR: root });
+  assert.equal(p.detect(), true);
+  const rows = p.scan();
+  // 全零 token 的 MODEL 行也会被记录（与 v1 行为一致），但 USER 行被跳过
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].input, 100);
+  assert.equal(rows[0].output, 20);
+  assert.equal(rows[0].cacheRead, 900);
+  assert.equal(rows[0].cacheWrite, 0);
+  assert.equal(p.inputIncludesCache, false);
+});
+
+// ---------- DSH ----------
+
+test('dsh: 多帧 zstd 逐帧解压，只取 assistant/message 的汇总 usage', () => {
+  const root = tmp();
+  const dir = path.join(root, 'sessions', 'slug', 'sess-1');
+  fs.mkdirSync(dir, { recursive: true });
+  const frames = [
+    { type: 'assistant/message', time: 1764000000000, seq: 1, data: { usage: { inputTokens: 10, outputTokens: 5, cacheReadTokens: 100, cacheWriteTokens: 1 }, message: { source: { model: 'deepseek-flash' } } } },
+    { type: 'assistant/message', time: 1764000001000, seq: 2, data: { usage: { inputTokens: 20, outputTokens: 6, cacheReadTokens: 200, cacheWriteTokens: 0 }, stream: [{ chunk: { usage: { inputTokens: 999 } } }], message: { source: { model: 'deepseek-flash' } } } },
+  ].map((o) => Buffer.from(JSON.stringify(o) + '\n'));
+  const buf = Buffer.concat(frames.map((b) => zlib.zstdCompressSync(b)));
+  fs.writeFileSync(path.join(dir, 'session.v4.jsonl.zstd'), buf);
+
+  const p = dsh({ DSH_HOME: root });
+  assert.equal(p.detect(), true);
+  const rows = p.scan();
+  assert.equal(rows.length, 2);
+  assert.equal(sum(rows, 'input'), 30);
+  assert.equal(sum(rows, 'cacheRead'), 300);
+  assert.equal(rows[0].model, 'deepseek-flash');
+});
+
+// ---------- WorkBuddy ----------
+
+test('workbuddy: input 已含 cached，标记 inputIncludesCache', () => {
+  const root = tmp();
+  writeLines(path.join(root, 'projects', 'p1', 'a.jsonl'), [
+    { timestamp: 1764000000000, providerData: { messageId: 'm1', model: 'minimax-m4', usage: { inputTokens: 1000, outputTokens: 50, inputTokensDetails: [{ cached_tokens: 800 }], outputTokensDetails: [{ reasoning_tokens: 10 }] } } },
+  ]);
+  const p = workbuddy({ WORKBUDDY_HOME: root });
+  const rows = p.scan();
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].input, 1000);
+  assert.equal(rows[0].cacheRead, 800);
+  assert.equal(rows[0].reasoning, 10);
+  assert.equal(p.inputIncludesCache, true);
+});
+
+// ---------- Claude Code ----------
+
+test('claude-code: 按 message.id 去重取最大行，跳过 model=="" 与非 assistant', () => {
+  const root = tmp();
+  const dir = path.join(root, 'projects', '-Users-me-proj');
+  writeLines(path.join(dir, 's1.jsonl'), [
+    { type: 'assistant', timestamp: '2026-12-01T10:00:00Z', message: { id: 'msg_1', model: 'claude-opus-5-5', usage: { input_tokens: 10, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } } },
+    { type: 'assistant', timestamp: '2026-12-01T10:00:01Z', message: { id: 'msg_1', model: 'claude-opus-5-5', usage: { input_tokens: 10, output_tokens: 200, cache_read_input_tokens: 5000, cache_creation_input_tokens: 300 } } },
+    { type: 'assistant', timestamp: '2026-12-01T10:00:02Z', message: { id: 'msg_2', model: '', usage: { input_tokens: 1, output_tokens: 1 } } },
+    { type: 'user', timestamp: '2026-12-01T10:00:03Z', message: { id: 'msg_3', model: 'claude-opus-5-5', usage: { input_tokens: 7, output_tokens: 7 } } },
+  ]);
+  // 子代理文件重复同一个 message.id，不应重复计数
+  writeLines(path.join(dir, 'subagents', 'agent-1.jsonl'), [
+    { type: 'assistant', timestamp: '2026-12-01T10:00:01Z', isSidechain: true, message: { id: 'msg_1', model: 'claude-opus-5-5', usage: { input_tokens: 10, output_tokens: 200, cache_read_input_tokens: 5000, cache_creation_input_tokens: 300 } } },
+  ]);
+
+  const p = claudeCode({ CLAUDE_CONFIG_DIR: root });
+  assert.equal(p.detect(), true);
+  const rows = p.scan();
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].output, 200);
+  assert.equal(rows[0].cacheRead, 5000);
+  assert.equal(rows[0].cacheWrite, 300);
+  assert.equal(p.inputIncludesCache, false);
+});
+
+// ---------- Codex ----------
+
+test('codex: 优先 token_usage_record 并按 response_id 去重', () => {
+  const root = tmp();
+  const f = path.join(root, 'sessions', '2026', '12', '01', 'rollout-2026-12-01T10-00-00-abc.jsonl');
+  writeLines(f, [
+    { timestamp: '2026-12-01T10:00:00Z', type: 'session_meta', payload: { id: 'abc', model_provider: 'openai' } },
+    { timestamp: '2026-12-01T10:00:01Z', type: 'turn_context', payload: { model: 'gpt-5.6' } },
+    { timestamp: '2026-12-01T10:00:02Z', type: 'token_usage_record', payload: { response_id: 'r1', usage: { input_tokens: 1000, cached_input_tokens: 900, output_tokens: 50, reasoning_output_tokens: 20 } } },
+    { timestamp: '2026-12-01T10:00:03Z', type: 'token_usage_record', payload: { response_id: 'r1', usage: { input_tokens: 1000, cached_input_tokens: 900, output_tokens: 50, reasoning_output_tokens: 20 } } },
+    { timestamp: '2026-12-01T10:00:04Z', type: 'event_msg', payload: { type: 'token_count', info: { total_token_usage: { input_tokens: 9999, output_tokens: 999 } } } },
+  ]);
+  const p = codex({ CODEX_HOME: root });
+  const rows = p.scan();
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].model, 'gpt-5.6');
+  assert.equal(rows[0].input, 1000);
+  assert.equal(rows[0].cacheRead, 900);
+  assert.equal(rows[0].reasoning, 20);
+  assert.equal(p.inputIncludesCache, true);
+});
+
+test('codex: 无 record 时用累计快照差值，回退则重设基线', () => {
+  const root = tmp();
+  const f = path.join(root, 'sessions', '2026', '12', '01', 'rollout-x.jsonl');
+  writeLines(f, [
+    { timestamp: '2026-12-01T10:00:00Z', type: 'session_meta', payload: { id: 'x' } },
+    { timestamp: '2026-12-01T10:00:01Z', type: 'turn_context', payload: { model: 'gpt-5.6' } },
+    { timestamp: '2026-12-01T10:00:02Z', type: 'event_msg', payload: { type: 'token_count', info: { total_token_usage: { input_tokens: 100, cached_input_tokens: 50, output_tokens: 10 } } } },
+    { timestamp: '2026-12-01T10:00:03Z', type: 'event_msg', payload: { type: 'token_count', info: { total_token_usage: { input_tokens: 300, cached_input_tokens: 150, output_tokens: 40 } } } },
+    { timestamp: '2026-12-01T10:00:04Z', type: 'event_msg', payload: { type: 'token_count', info: { total_token_usage: { input_tokens: 100, cached_input_tokens: 50, output_tokens: 10 } } } },
+    { timestamp: '2026-12-01T10:00:05Z', type: 'event_msg', payload: { type: 'token_count', info: { total_token_usage: { input_tokens: 400, cached_input_tokens: 200, output_tokens: 60 } } } },
+  ]);
+  const rows = codex({ CODEX_HOME: root }).scan();
+  // 第一条是基线；第二次 +200/+30 记账；第三次回退不记账；第四次 +300/+50 记账
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].input, 200);
+  assert.equal(rows[0].output, 30);
+  assert.equal(rows[1].input, 300);
+  assert.equal(rows[1].output, 50);
+});
+
+// ---------- Gemini CLI ----------
+
+test('gemini-cli: cached 含在 input 内，按消息 id 去重，thoughts 计入输出', () => {
+  const root = tmp();
+  const f = path.join(root, 'tmp', 'proj', 'chats', 'session-a.jsonl');
+  writeLines(f, [
+    { sessionId: 'a', projectHash: 'h', startTime: '2026-12-01T10:00:00Z' },
+    { id: 'g1', type: 'gemini', timestamp: '2026-12-01T10:00:01Z', model: 'gemini-4-hydrogen', tokens: { input: 1000, output: 100, cached: 800, thoughts: 50, tool: 0, total: 1150 } },
+    { id: 'g1', type: 'gemini', timestamp: '2026-12-01T10:00:02Z', model: 'gemini-4-hydrogen', tokens: { input: 1000, output: 100, cached: 800, thoughts: 50, tool: 0, total: 1150 } },
+    { $set: { lastUpdated: '2026-12-01T10:00:03Z' } },
+    { id: 'u1', type: 'user', content: 'hi' },
+  ]);
+  const p = geminiCli({ GEMINI_DIR: root });
+  assert.equal(p.detect(), true);
+  const rows = p.scan();
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].input, 1000);
+  assert.equal(rows[0].cacheRead, 800);
+  assert.equal(rows[0].output, 150);
+  assert.equal(p.inputIncludesCache, true);
+});
+
+// ---------- OpenCode / ZCode ----------
+
+function makeOpencodeDb(file) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const db = new DatabaseSync(file);
+  db.exec(`
+    CREATE TABLE session (id TEXT PRIMARY KEY, parent_id TEXT);
+    CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, data TEXT);
+  `);
+  db.prepare('INSERT INTO session VALUES (?, ?)').run('s1', null);
+  db.prepare('INSERT INTO session VALUES (?, ?)').run('s2', 's1');
+  const ins = db.prepare('INSERT INTO message VALUES (?, ?, ?)');
+  ins.run('m1', 's1', JSON.stringify({ role: 'assistant', modelID: 'claude-opus-5-5', time: { completed: 1764000000000 }, tokens: { input: 100, output: 50, reasoning: 20, cache: { read: 900, write: 30 } } }));
+  ins.run('m2', 's1', JSON.stringify({ role: 'assistant', modelID: 'claude-opus-5-5', time: { completed: 1764000001000 }, tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } } }));
+  ins.run('m3', 's2', JSON.stringify({ role: 'assistant', modelID: 'claude-opus-5-5', time: { completed: 1764000002000 }, tokens: { input: 999, output: 999, cache: { read: 0, write: 0 } } }));
+  db.close();
+}
+
+test('opencode: 只读 message 层，跳过子会话，reasoning 计入输出', () => {
+  const root = tmp();
+  const dbFile = path.join(root, 'opencode', 'opencode.db');
+  makeOpencodeDb(dbFile);
+  const p = opencode({ XDG_DATA_HOME: root });
+  assert.equal(p.detect(), true);
+  const rows = p.scan();
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].input, 100);
+  assert.equal(rows[0].output, 70);
+  assert.equal(rows[0].cacheRead, 900);
+  assert.equal(rows[0].cacheWrite, 30);
+});
+
+test('zcode: 读 model_usage 表，input 扣除缓存读写，reasoning 计入输出', () => {
+  const root = tmp();
+  const dbFile = path.join(root, 'cli', 'db', 'db.sqlite');
+  fs.mkdirSync(path.dirname(dbFile), { recursive: true });
+  const db = new DatabaseSync(dbFile);
+  db.exec(`CREATE TABLE model_usage (
+    id TEXT PRIMARY KEY, session_id TEXT NOT NULL, turn_id TEXT, model_id TEXT NOT NULL,
+    input_tokens INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL DEFAULT 0,
+    reasoning_tokens INTEGER NOT NULL DEFAULT 0,
+    cache_creation_input_tokens INTEGER NOT NULL DEFAULT 0,
+    cache_read_input_tokens INTEGER NOT NULL DEFAULT 0,
+    started_at INTEGER NOT NULL, completed_at INTEGER)`);
+  const ins = db.prepare(
+    `INSERT INTO model_usage VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+  );
+  // input_tokens=100 已含 cacheRead 64 + cacheWrite 0 → 新鲜输入 36
+  ins.run('u1', 's1', 't1', 'GLM-5.2', 100, 20, 5, 0, 64, 1764000000000, 1764000001000);
+  // 全零行应跳过
+  ins.run('u2', 's1', 't1', 'GLM-5.2', 0, 0, 0, 0, 0, 1764000002000, 1764000003000);
+  // completed_at 为空时回退 started_at
+  ins.run('u3', 's1', 't2', 'GLM-5.2', 500, 10, 0, 200, 250, 1764000004000, null);
+  db.close();
+
+  const p = zcode({ ZCODE_DATA_DIR: path.join(root, 'cli') });
+  assert.equal(p.detect(), true);
+  const rows = p.scan();
+  assert.equal(rows.length, 2);
+
+  assert.equal(rows[0].model, 'GLM-5.2');
+  assert.equal(rows[0].input, 36, 'input 必须扣除缓存读写');
+  assert.equal(rows[0].output, 25, 'reasoning 按输出计价');
+  assert.equal(rows[0].cacheRead, 64);
+  assert.equal(rows[0].cacheWrite, 0);
+  assert.equal(rows[0].ts, 1764000001000, '优先 completed_at');
+
+  // 500 - 250 - 200 = 50
+  assert.equal(rows[1].input, 50);
+  assert.equal(rows[1].cacheRead, 250);
+  assert.equal(rows[1].cacheWrite, 200);
+  assert.equal(rows[1].ts, 1764000004000, 'completed_at 为空回退 started_at');
+});
+
+test('zcode: 无 model_usage 表时回退 rollout/model-io-*.jsonl', () => {
+  const root = tmp();
+  const dir = path.join(root, 'cli', 'rollout');
+  writeLines(path.join(dir, 'model-io-1.jsonl'), [
+    {
+      type: 'model_io',
+      startedAt: '2026-12-01T10:00:00.000Z',
+      model: { modelId: 'GLM-5.3', providerId: 'builtin:bigmodel-coding-plan' },
+      sessionId: 'sess_1',
+      turnId: 'turn_1',
+      response: { usage: { inputTokens: 116213, outputTokens: 232, totalTokens: 116445, cacheReadTokens: 115072, cacheWriteTokens: 0 } },
+    },
+    { type: 'model_io', startedAt: '2026-12-01T10:01:00.000Z', response: {} },
+  ]);
+  const p = zcode({ ZCODE_DATA_DIR: path.join(root, 'cli') });
+  assert.equal(p.detect(), true);
+  const rows = p.scan();
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].model, 'GLM-5.3');
+  assert.equal(rows[0].input, 116213 - 115072, 'inputTokens 含缓存，需扣除');
+  assert.equal(rows[0].cacheRead, 115072);
+  assert.equal(rows[0].output, 232);
+});
+
+// ---------- MiMo Code ----------
+
+test('mimocode: OpenCode 分叉，复用同族解析', () => {
+  const root = tmp();
+  makeOpencodeDb(path.join(root, 'mimocode', 'mimocode.db'));
+  const p = mimocode({ XDG_DATA_HOME: root });
+  assert.equal(p.detect(), true);
+  const rows = p.scan();
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].input, 100);
+  assert.equal(rows[0].output, 70);
+  assert.equal(rows[0].cacheRead, 900);
+  assert.equal(rows[0].cacheWrite, 30);
+});
+
+test('mimocode: MIMOCODE_DB 可直接指定库文件', () => {
+  const root = tmp();
+  const dbFile = path.join(root, 'anywhere', 'custom.db');
+  makeOpencodeDb(dbFile);
+  const p = mimocode({ MIMOCODE_DB: dbFile });
+  assert.equal(p.detect(), true);
+  assert.equal(p.scan().length, 1);
+});
+
+// ---------- Step Code ----------
+
+test('step-code: 只计 assistant / compaction / branch_summary，跳过 toolResult 与 custom', () => {
+  const root = tmp();
+  const dir = path.join(root, 'agent', 'sessions', '--home-me-proj--');
+  const f = path.join(dir, 'abc12345_my-task.jsonl');
+  writeLines(f, [
+    { type: 'session', version: 3, id: 'uuid-1', timestamp: '2026-12-01T10:00:00.000Z', cwd: '/home/me/proj' },
+    { type: 'message', id: 'a1', parentId: null, timestamp: '2026-12-01T10:00:01.000Z', message: { role: 'user', content: 'hi' } },
+    {
+      type: 'message', id: 'b2', parentId: 'a1', timestamp: '2026-12-01T10:00:02.000Z',
+      message: {
+        role: 'assistant', provider: 'stepfun', model: 'step-5-preview',
+        usage: { input: 100, output: 20, cacheRead: 5000, cacheWrite: 300, totalTokens: 5420 },
+      },
+    },
+    // toolResult 上的 usage 是从 assistant 复制来的展示数据，计了会翻倍
+    {
+      type: 'message', id: 'c3', parentId: 'b2', timestamp: '2026-12-01T10:00:03.000Z',
+      message: { role: 'toolResult', toolCallId: 'call_1', toolName: 'bash', isError: false, usage: { input: 100, output: 20, cacheRead: 5000, cacheWrite: 300 } },
+    },
+    // compaction 自身不带模型名，沿用此前最近一次请求的模型
+    { type: 'compaction', id: 'd4', parentId: 'c3', timestamp: '2026-12-01T10:00:04.000Z', summary: 's', tokensBefore: 50000, usage: { input: 40, output: 8, cacheRead: 900, cacheWrite: 0 } },
+    { type: 'branch_summary', id: 'e5', parentId: 'a1', timestamp: '2026-12-01T10:00:05.000Z', fromId: 'd4', summary: 'b', usage: { input: 7, output: 3, cacheRead: 0, cacheWrite: 0 } },
+    // 产品自己的会话聚合，计了会重复
+    { type: 'custom', id: 'f6', parentId: 'e5', timestamp: '2026-12-01T10:00:06.000Z', customType: 'step-auto-clm-usage', data: { input: 9999, output: 9999 } },
+    { type: 'custom', id: 'g7', parentId: 'f6', timestamp: '2026-12-01T10:00:07.000Z', customType: 'other-ext', data: {} },
+    { type: 'model_change', id: 'h8', parentId: 'g7', timestamp: '2026-12-01T10:00:08.000Z', provider: 'stepfun', modelId: 'step-5' },
+    { type: 'session_info', id: 'i9', parentId: 'h8', timestamp: '2026-12-01T10:00:09.000Z', name: 'renamed' },
+  ]);
+
+  const p = stepCode({ STEP_CODING_AGENT_SESSION_DIR: path.join(root, 'agent', 'sessions') });
+  assert.equal(p.detect(), true);
+  const rows = p.scan();
+  assert.equal(rows.length, 3, 'assistant + compaction + branch_summary');
+
+  assert.equal(rows[0].model, 'step-5-preview');
+  assert.equal(rows[0].input, 100);
+  assert.equal(rows[0].output, 20);
+  assert.equal(rows[0].cacheRead, 5000);
+  assert.equal(rows[0].cacheWrite, 300);
+
+  assert.equal(rows[1].model, 'step-5-preview', 'compaction 沿用此前模型');
+  assert.equal(rows[1].input, 40);
+  assert.equal(rows[2].input, 7);
+});
+
+test('step-code: 首行非会话头或版本过新的文件整份跳过', () => {
+  const root = tmp();
+  const base = path.join(root, 'agent', 'sessions', '--proj--');
+  // 不是会话头
+  writeLines(path.join(base, 'bad.jsonl'), [
+    { type: 'message', id: 'a1', parentId: null, timestamp: '2026-12-01T10:00:00.000Z', message: { role: 'assistant', model: 'step-5', usage: { input: 1, output: 1 } } },
+  ]);
+  // 版本高于 3：格式变了，不猜
+  writeLines(path.join(base, 'future.jsonl'), [
+    { type: 'session', version: 4, id: 'u', timestamp: '2026-12-01T10:00:00.000Z', cwd: '/p' },
+    { type: 'message', id: 'a1', parentId: null, timestamp: '2026-12-01T10:00:01.000Z', message: { role: 'assistant', model: 'step-5', usage: { input: 1, output: 1 } } },
+  ]);
+  const p = stepCode({ STEP_CODING_AGENT_SESSION_DIR: path.join(root, 'agent', 'sessions') });
+  assert.equal(p.detect(), false);
+  assert.deepEqual(p.scan(), []);
+});
+
+// ---------- Cline ----------
+
+test('cline: 读 messages.json 的 metrics', () => {
+  const root = tmp();
+  const dir = path.join(root, 'data', 'sessions', '20261201-abc');
+  writeJson(path.join(dir, 'abc.messages.json'), {
+    messages: [
+      { ts: 1764000000000, modelInfo: { id: 'claude-opus-5-5', provider: 'anthropic' }, metrics: { inputTokens: 100, outputTokens: 20, cacheReadTokens: 500, cacheWriteTokens: 10 } },
+      { ts: 1764000001000, role: 'user', content: 'hi' },
+      { ts: 1764000002000, modelInfo: { id: 'claude-opus-5-5' }, metrics: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 } },
+    ],
+  });
+  const p = cline({ CLINE_DATA_DIR: root });
+  const rows = p.scan();
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].model, 'claude-opus-5-5');
+  assert.equal(rows[0].cacheRead, 500);
+});
+
+test('cline-vscode: 从 ui_messages.json 的 api_req_started 里取 token', () => {
+  const root = tmp();
+  const taskDir = path.join(root, 'User', 'globalStorage', 'saoudrizwan.claude-dev', 'tasks', 't1');
+  writeJson(path.join(taskDir, 'ui_messages.json'), [
+    { type: 'say', say: 'api_req_started', ts: 1764000000000, text: JSON.stringify({ tokensIn: 100, tokensOut: 20, cacheReads: 500, cacheWrites: 10, model: 'claude-opus-5-5' }) },
+    { type: 'say', say: 'text', ts: 1764000001000, text: 'hello' },
+  ]);
+  const p = clineVscode({ VSCODE_USER_DIRS: path.join(root, 'User') }, ALL_EXTENSIONS[0]);
+  const rows = p.scan();
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].input, 100);
+  assert.equal(rows[0].cacheRead, 500);
+  assert.equal(rows[0].model, 'claude-opus-5-5');
+});
+
+// ---------- Kimi ----------
+
+test('kimi: 两种布局与两种命名都能解析', () => {
+  const root = tmp();
+  writeLines(path.join(root, 'kimi', 'sessions', 'wd1', 's1', 'wire.jsonl'), [
+    { message: { type: 'StatusUpdate', token_usage: { input_other: 100, output: 20, input_cache_read: 500, input_cache_creation: 5 } }, time: 1764000000000, model: 'kimi-k3' },
+  ]);
+  writeLines(path.join(root, 'kimi-code', 'sessions', 'wd1', 's2', 'agents', 'main', 'wire.jsonl'), [
+    { type: 'usage.record', usage: { inputOther: 200, output: 40, inputCacheRead: 900, inputCacheCreation: 0 }, time: 1764000001000 },
+  ]);
+  const p = kimi({ KIMI_SHARE_DIR: path.join(root, 'kimi'), KIMI_CODE_HOME: path.join(root, 'kimi-code') });
+  assert.equal(p.detect(), true);
+  const rows = p.scan();
+  assert.equal(rows.length, 2);
+  assert.equal(sum(rows, 'input'), 300);
+  assert.equal(sum(rows, 'cacheRead'), 1400);
+  assert.equal(rows[0].model, 'kimi-k3');
+  assert.equal(rows[1].model, 'kimi-for-coding');
+});
+
+// ---------- Copilot CLI ----------
+
+test('copilot-cli: shutdown 是累计值，取相邻快照差值', () => {
+  const root = tmp();
+  const dir = path.join(root, 'session-state', 'sess1');
+  writeLines(path.join(dir, 'events.jsonl'), [
+    { type: 'session.shutdown', timestamp: '2026-12-01T10:00:00Z', data: { modelMetrics: { 'gpt-5.6': { usage: { inputTokens: 1000, outputTokens: 100, cacheReadTokens: 800, cacheWriteTokens: 0, reasoningTokens: 30 }, requests: { count: 1 } } } } },
+    { type: 'session.shutdown', timestamp: '2026-12-01T11:00:00Z', data: { modelMetrics: { 'gpt-5.6': { usage: { inputTokens: 3000, outputTokens: 400, cacheReadTokens: 2500, cacheWriteTokens: 0, reasoningTokens: 90 }, requests: { count: 3 } } } } },
+  ]);
+  const p = copilotCli({ COPILOT_HOME: root });
+  const rows = p.scan();
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].input, 2000);
+  assert.equal(rows[0].output, 300);
+  assert.equal(rows[0].cacheRead, 1700);
+  assert.equal(p.inputIncludesCache, true);
+});
+
+// ---------- Muse ----------
+
+test('muse: model_completed 取用量，重复记录只计一次，跳过 task 流', () => {
+  const root = tmp();
+  const f = path.join(root, 'muse', 'sessions', '2026', '12', '01', 'sess1', 'session.jsonl');
+  const ev = (seq, streamKind) => {
+    const event = {
+      kind: 'model_completed',
+      model: 'muse-spark-1.3',
+      usage: { input_tokens: 1000, output_tokens: 100, reasoning_tokens: 20, cache_read_tokens: 800, cache_write_tokens: 0 },
+    };
+    return {
+      schema_version: 1,
+      id: `r${seq}`,
+      stream: { kind: streamKind, id: 'sess1' },
+      sequence: seq,
+      recorded_at: 1764000000000000 + seq,
+      payload_type: 'runtime.session',
+      payload: { kind: 'run', run_id: 'run1', event },
+    };
+  };
+  writeLines(f, [
+    { payload_type: 'runtime.session.metadata', stream: { kind: 'session', id: 'sess1' }, payload: { record: { model_id: 'muse-spark-1.3' } } },
+    ev(1, 'session'),
+    ev(2, 'session'), // 同一步重复写
+    ev(3, 'task'), // 子代理镜像流，跳过
+  ]);
+  const p = muse({ XDG_DATA_HOME: root });
+  assert.equal(p.detect(), true);
+  const rows = p.scan();
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].input, 1000);
+  assert.equal(rows[0].cacheRead, 800);
+  assert.equal(rows[0].output, 120);
+  assert.equal(p.inputIncludesCache, true);
+});
+
+// ---------- MiniMax Code ----------
+
+test('minimax-code: 跨 messages 与 snapshots 按 message_id 去重', () => {
+  const root = tmp();
+  const dir = path.join(root, 'v2', 'sessions', '2026', '12', '01', '02-57-27-session_x');
+  const msg = (id, ts, u) => ({ message_id: id, message: { role: 'assistant', timestamp: ts, model: 'minimax-m4', usage: u } });
+  writeLines(path.join(dir, 'messages.jsonl'), [
+    msg('m1', 1764000000000, { input_tokens: 100, output_tokens: 20, cache_read_input_tokens: 500, cache_creation_input_tokens: 10 }),
+  ]);
+  writeLines(path.join(dir, 'snapshots', 'old.jsonl'), [
+    msg('m1', 1764000000000, { input_tokens: 100, output_tokens: 20, cache_read_input_tokens: 500, cache_creation_input_tokens: 10 }),
+    msg('m2', 1763999000000, { input_tokens: 50, output_tokens: 5, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }),
+  ]);
+  const p = minimaxCode({ MINIMAX_DATA_DIR: root });
+  const rows = p.scan();
+  assert.equal(rows.length, 2);
+  assert.equal(sum(rows, 'input'), 150);
+});
+
+// ---------- Pi / OMP ----------
+
+test('pi: 助手消息的 usage 四项独立', () => {
+  const root = tmp();
+  writeLines(path.join(root, 'proj', 'a.jsonl'), [
+    { type: 'session', version: 3, id: 's', cwd: '/x' },
+    { type: 'message', id: 'e1', timestamp: '2026-12-01T10:00:00Z', message: { role: 'assistant', model: 'gpt-5.6', responseId: 'resp-1', usage: { input: 100, output: 20, cacheRead: 500, cacheWrite: 10, totalTokens: 630 } } },
+    { type: 'message', id: 'e2', timestamp: '2026-12-01T10:00:01Z', message: { role: 'user', content: 'hi' } },
+  ]);
+  const rows = pi({ PI_CODING_AGENT_SESSION_DIR: root }, 'pi').scan();
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].input, 100);
+  assert.equal(rows[0].cacheRead, 500);
+  assert.equal(rows[0].cacheWrite, 10);
+});
+
+// ---------- CodeBuddy ----------
+
+test('codebuddy: rawUsage 字段别名兼容，input 已含缓存', () => {
+  const root = tmp();
+  writeLines(path.join(root, 'projects', 'p1', 'a.jsonl'), [
+    { timestamp: 1764000000000, providerData: { messageId: 'm1', model: 'minimax-m4', rawUsage: { inputTokens: 1000, outputTokens: 50, cacheReadTokens: 800, cacheMissTokens: 200, thinkingTokens: 10 } } },
+    { timestamp: 1764000001000, providerData: { messageId: 'm2', model: 'minimax-m4', rawUsage: { input_tokens: 100, output_tokens: 5, cache_read_input_tokens: 90 } } },
+    { timestamp: 1764000002000, providerData: { messageId: 'm3', model: 'x', rawUsage: { inputTokens: 0, outputTokens: 0 } } },
+    { timestamp: 1764000003000, providerData: { messageId: 'm4', model: 'x' } },
+  ]);
+  const p = codebuddy({ CODEBUDDY_HOME: root });
+  assert.equal(p.detect(), true);
+  const rows = p.scan();
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].input, 1000);
+  assert.equal(rows[0].cacheRead, 800);
+  assert.equal(rows[0].reasoning, 10);
+  assert.equal(rows[1].input, 100);
+  assert.equal(rows[1].cacheRead, 90);
+  assert.equal(p.inputIncludesCache, true);
+});
+
+// ---------- Qwen Code ----------
+
+test('qwen-code: usage 日志优先于 chats，thoughts 口径按 total 判定', () => {
+  const root = tmp();
+  // A) 逐请求用量日志
+  writeLines(path.join(root, 'usage', 'token-usage-2026-12.jsonl'), [
+    { timestamp: '2026-12-01T10:00:00Z', sessionId: 's1', model: 'qwen3-coder', inputTokens: 1000, outputTokens: 100, cachedTokens: 800, thoughtsTokens: 0 },
+  ]);
+  // B) chats 里有同一批请求，不应再计一次
+  writeLines(path.join(root, 'projects', 'p1', 'chats', 'session-a.jsonl'), [
+    { type: 'assistant', timestamp: '2026-12-01T10:00:00Z', model: 'qwen3-coder', usageMetadata: { promptTokenCount: 1000, candidatesTokenCount: 100, cachedContentTokenCount: 800, thoughtsTokenCount: 0 } },
+  ]);
+  const p = qwenCode({ QWEN_HOME: root });
+  assert.equal(p.detect(), true);
+  const rows = p.scan();
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].input, 1000);
+  assert.equal(rows[0].cacheRead, 800);
+  assert.equal(p.inputIncludesCache, true);
+});
+
+test('qwen-code: 无 usage 日志时读 chats，Gemini 原生 thoughts 计入输出', () => {
+  const root = tmp();
+  writeLines(path.join(root, 'projects', 'p1', 'chats', 'session-a.jsonl'), [
+    // total 声明 thoughts 在 candidates 之外 → 加进 output
+    { type: 'assistant', timestamp: '2026-12-01T10:00:00Z', model: 'gemini-4-hydrogen', usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 50, cachedContentTokenCount: 5, thoughtsTokenCount: 10, totalTokenCount: 165 } },
+    // total 表明 thoughts 已含在 candidates 内 → 不重复加
+    { type: 'assistant', timestamp: '2026-12-01T10:00:01Z', model: 'qwen3-coder', usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 50, cachedContentTokenCount: 5, thoughtsTokenCount: 10, totalTokenCount: 155 } },
+    { type: 'user', timestamp: '2026-12-01T10:00:02Z' },
+  ]);
+  const rows = qwenCode({ QWEN_HOME: root }).scan();
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].output, 60);
+  assert.equal(rows[0].reasoning, 10);
+  assert.equal(rows[1].output, 50);
+});
+
+// ---------- Amp ----------
+
+test('amp: ledger 优先，缓存经 toMessageId 关联，total 余量并入输出', () => {
+  const root = tmp();
+  writeJson(path.join(root, 'threads', 't1.json'), {
+    id: 't1',
+    messages: [
+      { role: 'assistant', messageId: 'm1', usage: { inputTokens: 0, outputTokens: 0, cacheCreationInputTokens: 300, cacheReadInputTokens: 5000 } },
+    ],
+    usageLedger: {
+      events: [
+        { id: 'e1', timestamp: '2026-12-01T10:00:00Z', model: 'claude-opus-5-5', tokens: { input: 100, output: 20, total: 5420 }, toMessageId: 'm1' },
+        { id: 'e1', timestamp: '2026-12-01T10:00:00Z', model: 'claude-opus-5-5', tokens: { input: 100, output: 20, total: 5420 }, toMessageId: 'm1' },
+        { id: 'e2', timestamp: '2026-12-01T10:00:01Z', model: 'claude-opus-5-5', tokens: { total: 700 }, toMessageId: 'nope' },
+      ],
+    },
+  });
+  const p = amp({ AMP_DATA_DIR: root });
+  assert.equal(p.detect(), true);
+  const rows = p.scan();
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].input, 100);
+  assert.equal(rows[0].output, 20);
+  assert.equal(rows[0].cacheRead, 5000);
+  assert.equal(rows[0].cacheWrite, 300);
+  // total-only 记录：700 全额按输出计价
+  assert.equal(rows[1].output, 700);
+  assert.equal(rows[1].cacheRead, 0);
+});
+
+test('amp: 无 ledger 时回退到 assistant 消息的 usage 块', () => {
+  const root = tmp();
+  writeJson(path.join(root, 'threads', 't2.json'), {
+    id: 't2',
+    created_at: '2026-12-01T10:00:00Z',
+    messages: [
+      { role: 'assistant', messageId: 'm1', timestamp: '2026-12-01T10:00:00Z', model: 'gpt-5.6', usage: { inputTokens: 100, outputTokens: 20, cacheReadInputTokens: 500, cacheCreationInputTokens: 10 } },
+      { role: 'user', messageId: 'm2', content: 'hi' },
+      { role: 'assistant', messageId: 'm3', timestamp: '2026-12-01T10:00:01Z', model: 'gpt-5.6', usage: { inputTokens: 0, outputTokens: 0 } },
+    ],
+  });
+  const rows = amp({ AMP_DATA_DIR: root }).scan();
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].input, 100);
+  assert.equal(rows[0].cacheRead, 500);
+});
+
+// ---------- Grok ----------
+
+test('grok: 只取 turn_completed，cached 嵌在 input 内，reasoning 不重复加', () => {
+  const root = tmp();
+  const dir = path.join(root, 'sessions', 's1', 'sub');
+  writeJson(path.join(dir, 'summary.json'), { id: 's1', current_model_id: 'grok-4.6-build' });
+  writeLines(path.join(dir, 'updates.jsonl'), [
+    { jsonrpc: '2.0', method: 'session/update', params: { update: { sessionUpdate: 'agent_message_chunk' }, _meta: { totalTokens: 12345 } } },
+    { jsonrpc: '2.0', method: 'session/update', params: { update: { sessionUpdate: 'turn_completed', prompt_id: 'p1', timestamp: '2026-12-01T10:00:00Z', usage: { inputTokens: 429343, outputTokens: 5113, totalTokens: 434456, cachedReadTokens: 384512, reasoningTokens: 1268 } } } },
+    { jsonrpc: '2.0', method: 'session/update', params: { update: { sessionUpdate: 'turn_completed', prompt_id: 'p1', timestamp: '2026-12-01T10:00:00Z', usage: { inputTokens: 429343, outputTokens: 5113, totalTokens: 434456, cachedReadTokens: 384512, reasoningTokens: 1268 } } } },
+    { jsonrpc: '2.0', method: 'session/update', params: { update: { sessionUpdate: 'turn_completed', prompt_id: 'p2', timestamp: '2026-12-01T10:00:01Z', usage: { inputTokens: 0, outputTokens: 0 } } } },
+  ]);
+  const p = grok({ GROK_HOME: root });
+  assert.equal(p.detect(), true);
+  const rows = p.scan();
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].model, 'grok-4.6-build');
+  assert.equal(rows[0].input, 429343);
+  assert.equal(rows[0].cacheRead, 384512);
+  assert.equal(rows[0].output, 5113);
+  assert.equal(rows[0].reasoning, 1268);
+  assert.equal(p.inputIncludesCache, true);
+});
+
+// ---------- Qoder CLI ----------
+
+test('qoder-cli: 按 message.id 归并取带 usage 的行，跨源按 request_id 去重', () => {
+  const root = tmp();
+  writeLines(path.join(root, 'projects', '-Users-me-proj', 's1.jsonl'), [
+    { type: 'user', timestamp: '2026-12-01T10:00:00Z', businessModelKey: 'claude-opus-5-5' },
+    { type: 'assistant', timestamp: '2026-12-01T10:00:01Z', message: { id: 'msg_1', model: 'auto' } },
+    { type: 'assistant', timestamp: '2026-12-01T10:00:02Z', message: { id: 'msg_1', model: 'auto', usage: { request_id: 'r1', input_tokens: 28067, output_tokens: 500, cache_read_input_tokens: 20000, cache_creation_input_tokens: 100 } } },
+  ]);
+  // segment 流里同一 request_id 重复出现，不应再计
+  writeLines(path.join(root, 'logs', 'sessions', 's1', 'segments', 'a.jsonl'), [
+    { type: 'model.response.completed', timestamp: '2026-12-01T10:00:02Z', request_id: 'r1', usage: { input_tokens: 28067, output_tokens: 500, cache_read_input_tokens: 20000 } },
+    { type: 'model.response.completed', timestamp: '2026-12-01T10:00:03Z', request_id: 'r2', model: 'claude-opus-5-5', usage: { input_tokens: 100, output_tokens: 10, cache_read_input_tokens: 50 } },
+    { type: 'turn.finished', timestamp: '2026-12-01T10:00:04Z', usage: { input_tokens: 99999, output_tokens: 9999 } },
+  ]);
+  const p = qoderCli({ QODER_CONFIG_DIR: root, QODERCN_CONFIG_DIR: path.join(root, 'none') });
+  assert.equal(p.detect(), true);
+  const rows = p.scan();
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].input, 28067);
+  assert.equal(rows[0].cacheRead, 20000);
+  assert.equal(rows[0].model, 'claude-opus-5-5');
+  assert.equal(rows[1].input, 100);
+  assert.equal(p.inputIncludesCache, true);
+});
+
+test('qoder-cli: 国际版与国内版分开记账', () => {
+  const intl = tmp();
+  const cn = tmp();
+  const line = { type: 'assistant', timestamp: '2026-12-01T10:00:00Z', message: { id: 'msg_1', model: 'qoder-coder', usage: { request_id: 'r1', input_tokens: 100, output_tokens: 10, cache_read_input_tokens: 50 } } };
+  writeLines(path.join(intl, 'projects', 'p', 's.jsonl'), [line]);
+  writeLines(path.join(cn, 'projects', 'p', 's.jsonl'), [line]);
+  const rows = qoderCli({ QODER_CONFIG_DIR: intl, QODERCN_CONFIG_DIR: cn }).scan();
+  assert.equal(rows.length, 2);
+  assert.notEqual(rows[0].dedup, rows[1].dedup);
+});
+
+// ---------- Goose ----------
+
+test('goose: 优先 accumulated 列，整会话快照按 id 覆盖', () => {
+  const root = tmp();
+  const dbFile = path.join(root, 'data', 'sessions', 'sessions.db');
+  fs.mkdirSync(path.dirname(dbFile), { recursive: true });
+  const db = new DatabaseSync(dbFile);
+  db.exec(`CREATE TABLE sessions (id TEXT PRIMARY KEY, model_config_json TEXT, created_at TEXT, provider_name TEXT, accumulated_input_tokens INTEGER, accumulated_output_tokens INTEGER, accumulated_total_tokens INTEGER, input_tokens INTEGER, output_tokens INTEGER)`);
+  const ins = db.prepare('INSERT INTO sessions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)');
+  ins.run('s1', JSON.stringify({ model_name: 'claude-opus-5-5' }), '2026-12-01T10:00:00Z', 'anthropic', 1000, 200, 1300, 1, 1);
+  ins.run('s2', JSON.stringify({ model_name: 'gpt-5.6' }), '2026-12-01T11:00:00Z', 'openai', 0, 0, 0, 0, 0);
+  ins.run('s3', null, '2026-12-01T12:00:00Z', 'openai', 500, 100, 600, 0, 0);
+  db.close();
+
+  const p = goose({ GOOSE_PATH_ROOT: root });
+  assert.equal(p.detect(), true);
+  const rows = p.scan();
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].input, 1000);
+  assert.equal(rows[0].output, 200);
+  assert.equal(rows[0].reasoning, 100);
+  assert.equal(rows[0].cacheRead, 0);
+  assert.equal(rows[0].model, 'claude-opus-5-5');
+  assert.equal(rows[1].model, 'openai');
+  // 同一会话再次扫描是同一 dedup 键，采集器会覆盖而不是叠加
+  assert.equal(new Set(rows.map((r) => r.dedup)).size, 2);
+});
+
+// ---------- Zed ----------
+
+test('zed: 解 zstd blob，以 cumulative 为准并补齐明细缺口', () => {
+  const root = tmp();
+  const dbFile = path.join(root, 'threads', 'threads.db');
+  fs.mkdirSync(path.dirname(dbFile), { recursive: true });
+  const db = new DatabaseSync(dbFile);
+  db.exec(`CREATE TABLE threads (id TEXT PRIMARY KEY, updated_at TEXT, data_type TEXT, data BLOB)`);
+  const ins = db.prepare('INSERT INTO threads VALUES (?, ?, ?, ?)');
+  const thread = {
+    model: { provider: 'zed.dev', model: 'claude-opus-5-5' },
+    updated_at: '2026-12-01T10:00:00Z',
+    request_token_usage: { u1: { input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 100, cache_creation_input_tokens: 20 } },
+    cumulative_token_usage: { input_tokens: 30, output_tokens: 15, cache_read_input_tokens: 300, cache_creation_input_tokens: 60 },
+  };
+  ins.run('t1', '2026-12-01T10:00:00Z', 'zstd', zlib.zstdCompressSync(Buffer.from(JSON.stringify(thread))));
+  ins.run('t2', '2026-12-01T11:00:00Z', 'json', Buffer.from(JSON.stringify({ model: { model: 'gpt-5.6' }, updated_at: '2026-12-01T11:00:00Z', cumulative_token_usage: { input_tokens: 0, output_tokens: 0 } })));
+  db.close();
+
+  const p = zed({ ZED_THREADS_DB: dbFile });
+  assert.equal(p.detect(), true);
+  const rows = p.scan();
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].input, 30);
+  assert.equal(rows[0].output, 15);
+  assert.equal(rows[0].cacheRead, 300);
+  assert.equal(rows[0].cacheWrite, 60);
+  assert.equal(rows[0].model, 'claude-opus-5-5');
+  assert.equal(p.inputIncludesCache, false);
+});
+
+// ---------- Droid ----------
+
+test('droid: 读 settings 的整会话累计，模型名归一化', () => {
+  const root = tmp();
+  const dir = path.join(root, 'sessions', '-Users-me-proj');
+  writeJson(path.join(dir, 'abc.settings.json'), {
+    model: 'custom:Claude-Opus-4.5-Thinking-[Anthropic]-0',
+    providerLockTimestamp: '2026-12-01T10:00:00Z',
+    tokenUsage: { inputTokens: 1000, outputTokens: 200, cacheReadTokens: 800, cacheCreationTokens: 50, thinkingTokens: 30 },
+  });
+  writeJson(path.join(dir, 'def.settings.json'), {
+    model: '',
+    providerLockTimestamp: '2026-12-01T11:00:00Z',
+    tokenUsage: { inputTokens: 100, outputTokens: 10 },
+  });
+  writeLines(path.join(dir, 'def.jsonl'), [{ role: 'assistant', content: 'Model: gpt-5.6' }]);
+  writeJson(path.join(dir, 'ghi.settings.json'), { model: 'x', tokenUsage: { inputTokens: 0, outputTokens: 0 } });
+
+  const p = droid({ FACTORY_DIR: root });
+  assert.equal(p.detect(), true);
+  const rows = p.scan();
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].model, 'Claude-Opus-4.5-Thinking-0');
+  assert.equal(rows[0].input, 1000);
+  assert.equal(rows[0].cacheRead, 800);
+  assert.equal(rows[0].cacheWrite, 50);
+  assert.equal(rows[0].reasoning, 30);
+  assert.equal(rows[1].model, 'gpt-5.6');
+  assert.equal(p.inputIncludesCache, false);
+});
+
+// ---------- 注册表 ----------
+
+test('注册表: 没装的 Agent detect 为 false，id 唯一', () => {
+  const ps = createParsers({});
+  const ids = ps.map((p) => p.id);
+  assert.equal(new Set(ids).size, ids.length, 'id 必须唯一');
+  for (const p of ps) {
+    assert.equal(typeof p.detect, 'function');
+    assert.equal(typeof p.scan, 'function');
+    assert.equal(typeof p.label, 'string');
+    assert.equal(typeof p.subscription, 'boolean');
+    assert.equal(typeof p.inputIncludesCache, 'boolean');
+  }
+  assert.ok(UNSUPPORTED.length > 0);
+  for (const u of UNSUPPORTED) {
+    assert.ok(u.id && u.label && u.reason);
+    assert.ok(!ids.includes(u.id), `不支持列表不应与已实现 id 重复: ${u.id}`);
+  }
+});
+
+test('注册表: 全部 parser 在空环境下 scan 不抛异常', () => {
+  const empty = tmp();
+  const env = {
+    GEMINI_DIR: path.join(empty, 'gemini'),
+    DSH_HOME: path.join(empty, 'dsh'),
+    WORKBUDDY_HOME: path.join(empty, 'wb'),
+    CLAUDE_CONFIG_DIR: path.join(empty, 'cc'),
+    CODEX_HOME: path.join(empty, 'codex'),
+    XDG_DATA_HOME: path.join(empty, 'data'),
+    XDG_CONFIG_HOME: path.join(empty, 'config'),
+    ZCODE_DATA_DIR: path.join(empty, 'zcode'),
+    CLINE_DATA_DIR: path.join(empty, 'cline'),
+    KIMI_SHARE_DIR: path.join(empty, 'kimi'),
+    KIMI_CODE_HOME: path.join(empty, 'kimi-code'),
+    COPILOT_HOME: path.join(empty, 'copilot'),
+    MINIMAX_DATA_DIR: path.join(empty, 'minimax'),
+    PI_CODING_AGENT_SESSION_DIR: path.join(empty, 'pi'),
+    OMP_SESSION_DIR: path.join(empty, 'omp'),
+    CODEBUDDY_HOME: path.join(empty, 'codebuddy'),
+    QWEN_HOME: path.join(empty, 'qwen'),
+    AMP_DATA_DIR: path.join(empty, 'amp'),
+    GROK_HOME: path.join(empty, 'grok'),
+    QODER_CONFIG_DIR: path.join(empty, 'qoder'),
+    QODERCN_CONFIG_DIR: path.join(empty, 'qoder-cn'),
+    GOOSE_PATH_ROOT: path.join(empty, 'goose'),
+    GOOSE_DB: path.join(empty, 'goose.db'),
+    ZED_THREADS_DB: path.join(empty, 'zed.db'),
+    FACTORY_DIR: path.join(empty, 'factory'),
+    MIMOCODE_DB: path.join(empty, 'mimocode.db'),
+    MIMOCODE_HOME: path.join(empty, 'mimocode-home'),
+    STEP_CODING_AGENT_SESSION_DIR: path.join(empty, 'stepcode'),
+    STEP_CODING_AGENT_DIR: path.join(empty, 'stepcode-agent'),
+  };
+  for (const p of createParsers(env)) {
+    assert.equal(p.detect(), false, `${p.id} 在空环境下应 detect=false`);
+    assert.deepEqual(p.scan(), [], `${p.id} 在空环境下应返回空数组`);
+  }
+});

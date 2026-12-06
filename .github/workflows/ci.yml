@@ -1,0 +1,25 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test-and-build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Run collector parser tests
+        run: node --test collector/tests/parsers.test.mjs
+
+      - name: Check Swift compilation
+        run: |
+          mkdir -p build
+          swiftc -O -framework AppKit AITokenBar.swift -o build/AITokenBar
+          bash -n install.sh
