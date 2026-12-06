@@ -5,7 +5,7 @@
 
 ---
 
-<!-- 发布时在此处插入截图：把 assets/preview.jpg 拖入 GitHub Release 编辑框（会自动上传并生成链接），或替换为推仓后的绝对地址 https://raw.githubusercontent.com/<用户名>/AITokenBar/main/assets/preview.jpg —— Release 正文不解析相对路径，直接贴 assets/preview.jpg 会裂图。 -->
+<!-- 发布时在此处插入截图：把 assets/preview.png 拖入 GitHub Release 编辑框（会自动上传并生成链接），或替换为推仓后的绝对地址 https://raw.githubusercontent.com/<用户名>/AITokenBar/main/assets/preview.png —— Release 正文不解析相对路径，直接贴 assets/preview.png 会裂图。 -->
 
 ## English
 

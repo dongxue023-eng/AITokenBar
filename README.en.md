@@ -6,9 +6,10 @@ English | [中文](README.md)
 
 `License: MIT` · `macOS 13+` · `Swift + AppKit` · `Node.js 22+`
 
-![AITokenBar in the macOS menu bar with its frosted-glass stats popover](assets/preview.jpg)
-
-*Real screenshot: plain-text token & cost readout in the menu bar, native frosted-glass popover on click (the author's own machine, today)*
+<p align="center">
+  <img src="assets/preview.png" width="380" alt="AITokenBar in the macOS menu bar with its frosted-glass stats popover" />
+</p>
+<p align="center"><sub>Real screenshot: plain-text token & cost readout in the menu bar, native frosted-glass popover on click (the author's own machine, today)</sub></p>
 
 You run several AI coding agents every day — Claude Code, Codex, Gemini CLI, a pile of IDE extensions. Which one burned how many tokens, and what does that add up to in dollars? **AITokenBar puts the answer in your menu bar**: a plain-text readout of total tokens and cost, with a native frosted-glass popover one click away — switch between Today / 7 Days / 30 Days / All, with input / output / cache split out.
 

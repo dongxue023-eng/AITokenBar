@@ -7,9 +7,10 @@
 
 `License: MIT` · `macOS 13+` · `Swift + AppKit` · `Node.js 22+`
 
-![AITokenBar macOS 菜单栏与毛玻璃统计面板实拍](assets/preview.jpg)
-
-*真实截图：菜单栏纯文字显示今日 Token 与金额，点开即原生毛玻璃面板（数据为作者本机实测）*
+<p align="center">
+  <img src="assets/preview.png" width="380" alt="AITokenBar macOS 菜单栏与毛玻璃统计面板实拍" />
+</p>
+<p align="center"><sub>真实截图：菜单栏纯文字显示今日 Token 与金额，点开即原生毛玻璃面板（数据为作者本机实测）</sub></p>
 
 你每天同时用好几个 AI 编程 Agent：Claude Code、Codex、Gemini CLI、各种 IDE 插件……到底谁烧了多少 Token、折合多少钱？**AITokenBar 把答案直接写在菜单栏上** —— 纯文字显示 Token 总量与金额，点开是原生毛玻璃面板，按今日 / 7 天 / 30 天 / 全部切换，输入 / 输出 / 缓存拆分一目了然。
 
