@@ -601,9 +601,14 @@ final class StatusBar {
 // MARK: - 面板
 
 final class PopoverVC: NSViewController {
+    private final class FlippedView: NSView {
+        override var isFlipped: Bool { true }
+    }
+
     private let scroll = NSScrollView()
     private let stack = NSStackView()
     private let width: CGFloat = 328
+    private let maxHeight: CGFloat = 480
 
     var currentRange = "today"
     var onRangeChange: ((String) -> Void)?
@@ -612,7 +617,7 @@ final class PopoverVC: NSViewController {
     private static var rangeNames: [String] { L10n.rangeShort }
 
     override func loadView() {
-        let root = NSView(frame: NSRect(x: 0, y: 0, width: width, height: 460))
+        let root = NSView(frame: NSRect(x: 0, y: 0, width: width, height: maxHeight))
         let effect = NSVisualEffectView(frame: root.bounds)
         effect.autoresizingMask = [.width, .height]
         effect.material = .popover
@@ -633,7 +638,8 @@ final class PopoverVC: NSViewController {
         stack.spacing = 0
         stack.translatesAutoresizingMaskIntoConstraints = false
 
-        let doc = NSView()
+        // 使用 top-down 坐标系，避免内容不足一屏时贴底导致顶部出现大块留白。
+        let doc = FlippedView()
         doc.translatesAutoresizingMaskIntoConstraints = false
         doc.addSubview(stack)
         NSLayoutConstraint.activate([
@@ -740,6 +746,7 @@ final class PopoverVC: NSViewController {
     func reload() {
         guard isViewLoaded else { return }
         stack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        defer { updateLayoutSize() }
 
         guard let s = DataStore.shared.summary else {
             stack.addArrangedSubview(label(L10n.s("no_data"), size: 13, color: .secondaryLabelColor))
@@ -876,12 +883,18 @@ final class PopoverVC: NSViewController {
             stack.addArrangedSubview(label(e, size: 10, color: .systemOrange))
         }
 
-        // 让文档视图撑开
-        if let doc = scroll.documentView {
-            doc.layoutSubtreeIfNeeded()
-            let h = stack.fittingSize.height + 28
-            doc.frame = NSRect(x: 0, y: 0, width: width, height: max(h, 120))
-        }
+    }
+
+    private func updateLayoutSize() {
+        // 让文档视图撑开，并按内容自适应弹窗高度（超过上限时内部滚动）。
+        guard let doc = scroll.documentView else { return }
+        doc.layoutSubtreeIfNeeded()
+        let contentH = ceil(stack.fittingSize.height)
+        let totalH = contentH + 28
+        doc.frame = NSRect(x: 0, y: 0, width: width, height: contentH)
+        preferredContentSize = NSSize(width: width, height: min(max(totalH, 120), maxHeight))
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: -scroll.contentInsets.top))
+        scroll.reflectScrolledClipView(scroll.contentView)
     }
 }
 
