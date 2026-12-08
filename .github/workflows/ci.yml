@@ -26,11 +26,12 @@ jobs:
         run: bash -n install.sh
 
   swift-build:
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
 
-      - name: Check Swift compilation
+      - name: Check Swift compilation (arm64 & x86_64)
         run: |
           mkdir -p build
-          swiftc -O -framework AppKit -framework QuartzCore -framework UniformTypeIdentifiers Sources/*.swift -o build/AITokenBar
+          swiftc -O -target arm64-apple-macosx13.0 -framework AppKit -framework QuartzCore -framework UniformTypeIdentifiers Sources/*.swift -o build/AITokenBar-arm64
+          swiftc -O -target x86_64-apple-macosx13.0 -framework AppKit -framework QuartzCore -framework UniformTypeIdentifiers Sources/*.swift -o build/AITokenBar-x86_64
