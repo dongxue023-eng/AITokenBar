@@ -12,7 +12,7 @@ for arg in "$@"; do
       cat <<'EOF'
 Usage: ./install.sh [--no-launch]
 
-Builds AITokenBar.swift into /Applications/AITokenBar.app, bundles collector scripts into
+Builds Sources/*.swift into /Applications/AITokenBar.app, bundles collector scripts into
 Contents/Resources/collector, applies ad-hoc code signing, and launches AITokenBar.
 EOF
       exit 0
@@ -29,25 +29,69 @@ if [[ "$(uname -s)" != "Darwin" ]]; then
   exit 1
 fi
 
-NODE_BIN="${AITOKENBAR_NODE:-${LUMEN_NODE:-}}"
-if [[ -z "$NODE_BIN" ]]; then
-  for cand in "$(command -v node || true)" /opt/homebrew/bin/node /usr/local/bin/node "$HOME/.volta/bin/node"; do
-    if [[ -n "$cand" && -x "$cand" ]]; then
-      NODE_BIN="$cand"
-      break
+node_major_of() {
+  "$1" -p "Number(process.versions.node.split('.')[0])" 2>/dev/null || echo 0
+}
+
+NODE_BIN=""
+EXPLICIT_NODE="${AITOKENBAR_NODE:-${LUMEN_NODE:-}}"
+if [[ -n "$EXPLICIT_NODE" ]]; then
+  if [[ ! -x "$EXPLICIT_NODE" ]]; then
+    echo "Error: AITOKENBAR_NODE ($EXPLICIT_NODE) is not executable." >&2
+    exit 1
+  fi
+  EXPLICIT_MAJOR="$(node_major_of "$EXPLICIT_NODE")"
+  if (( EXPLICIT_MAJOR < 22 )); then
+    EXPLICIT_VER="$("$EXPLICIT_NODE" -v 2>/dev/null || echo "v0.0.0")"
+    echo "Error: Node.js >= 22 is required (AITOKENBAR_NODE=$EXPLICIT_NODE is $EXPLICIT_VER)." >&2
+    exit 1
+  fi
+  NODE_BIN="$EXPLICIT_NODE"
+else
+  CANDIDATES=(
+    "$(command -v node || true)"
+    "/opt/homebrew/opt/node@22/bin/node"
+    "/usr/local/opt/node@22/bin/node"
+    "/opt/homebrew/bin/node"
+    "/usr/local/bin/node"
+    "$HOME/.volta/bin/node"
+  )
+  shopt -s nullglob
+  for p in \
+    "$HOME/.nvm/versions/node"/*/bin/node \
+    "$HOME/Library/Application Support/fnm/node-versions"/*/installation/bin/node \
+    "$HOME/.local/share/fnm/node-versions"/*/installation/bin/node \
+    "$HOME/.local/share/mise/installs/node"/*/bin/node \
+    "$HOME/.asdf/installs/nodejs"/*/bin/node \
+    "$HOME/.volta/tools/image/node"/*/bin/node; do
+    CANDIDATES+=("$p")
+  done
+  shopt -u nullglob
+
+  FOUND_OLD=""
+  BEST_MAJOR=0
+  for cand in "${CANDIDATES[@]}"; do
+    [[ -n "$cand" && -x "$cand" ]] || continue
+    maj="$(node_major_of "$cand")"
+    if (( maj >= 22 )); then
+      if (( maj > BEST_MAJOR )); then
+        BEST_MAJOR="$maj"
+        NODE_BIN="$cand"
+      fi
+    elif [[ -z "$FOUND_OLD" ]]; then
+      ver="$("$cand" -v 2>/dev/null || echo "v0.0.0")"
+      FOUND_OLD="$ver at $cand"
     fi
   done
-fi
-if [[ -z "$NODE_BIN" || ! -x "$NODE_BIN" ]]; then
-  echo "Error: Node.js >= 22 is required, but no executable node binary was found. Install Node.js 22+ (e.g. 'brew install node@22') or set AITOKENBAR_NODE, then re-run ./install.sh." >&2
-  exit 1
-fi
 
-NODE_VER="$("$NODE_BIN" -v 2>/dev/null || echo "v0.0.0")"
-NODE_MAJOR="$("$NODE_BIN" -p "Number(process.versions.node.split('.')[0])" 2>/dev/null || echo 0)"
-if (( NODE_MAJOR < 22 )); then
-  echo "Error: Node.js >= 22 is required (found $NODE_VER at $NODE_BIN). Upgrade to Node.js 22+ or set AITOKENBAR_NODE, then re-run ./install.sh." >&2
-  exit 1
+  if [[ -z "$NODE_BIN" ]]; then
+    if [[ -n "$FOUND_OLD" ]]; then
+      echo "Error: Node.js >= 22 is required (only found $FOUND_OLD). Install Node.js 22+ (e.g. 'brew install node@22') or set AITOKENBAR_NODE, then re-run ./install.sh." >&2
+    else
+      echo "Error: Node.js >= 22 is required, but no executable node binary was found. Install Node.js 22+ (e.g. 'brew install node@22') or set AITOKENBAR_NODE, then re-run ./install.sh." >&2
+    fi
+    exit 1
+  fi
 fi
 NODE_BIN="$("$NODE_BIN" -p "process.execPath")"
 
@@ -72,8 +116,8 @@ cat > "$APP_DIR/Contents/Info.plist" <<'PLIST'
   <key>CFBundleName</key><string>AITokenBar</string>
   <key>CFBundleDisplayName</key><string>AITokenBar</string>
   <key>CFBundleIdentifier</key><string>local.aitokenbar.app</string>
-  <key>CFBundleVersion</key><string>1</string>
-  <key>CFBundleShortVersionString</key><string>0.1.0</string>
+  <key>CFBundleVersion</key><string>2</string>
+  <key>CFBundleShortVersionString</key><string>0.2.0</string>
   <key>CFBundleExecutable</key><string>AITokenBar</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
@@ -84,8 +128,8 @@ cat > "$APP_DIR/Contents/Info.plist" <<'PLIST'
 </plist>
 PLIST
 
-echo "Compiling AITokenBar.swift..."
-swiftc -O -framework AppKit -framework QuartzCore -framework UniformTypeIdentifiers "$ROOT_DIR/AITokenBar.swift" -o "$APP_DIR/Contents/MacOS/AITokenBar"
+echo "Compiling Sources/*.swift..."
+swiftc -O -framework AppKit -framework QuartzCore -framework UniformTypeIdentifiers "$ROOT_DIR"/Sources/*.swift -o "$APP_DIR/Contents/MacOS/AITokenBar"
 
 rm -rf "$APP_DIR/Contents/Resources/collector" "$APP_DIR/Contents/Resources/locales"
 cp -R "$ROOT_DIR/collector" "$APP_DIR/Contents/Resources/collector"

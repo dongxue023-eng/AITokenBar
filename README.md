@@ -63,9 +63,9 @@
 
 ## 下载与安装
 
-### 方式一：下载 Release（v0.1.0）
+### 方式一：下载 Release（v0.2.0）
 
-下载 `AITokenBar-0.1.0-macos-arm64.zip`（Apple Silicon），解压后将 `AITokenBar.app` 移入「应用程序」即可。应用为 ad-hoc 签名、未经 Apple 公证，首次打开如被系统拦截，请右键点击 App 选择「打开」。运行时仍需本机装有 Node.js 22+。Intel Mac 暂无预编译包，请用下方「从源码构建」方式安装。
+下载 `AITokenBar-0.2.0-macos-arm64.zip`（Apple Silicon），解压后将 `AITokenBar.app` 移入「应用程序」即可。应用为 ad-hoc 签名、未经 Apple 公证，首次打开如被系统拦截，请右键点击 App 选择「打开」。运行时仍需本机装有 Node.js 22+。Intel Mac 暂无预编译包，请用下方「从源码构建」方式安装。
 
 ### 方式二：从源码构建
 
@@ -76,7 +76,7 @@ cd AITokenBar
 ```
 
 `install.sh` 会完成以下步骤：
-1. 使用 `swiftc` 将 `AITokenBar.swift` 编译为 `/Applications/AITokenBar.app/Contents/MacOS/AITokenBar`
+1. 使用 `swiftc` 将 `Sources/*.swift` 编译为 `/Applications/AITokenBar.app/Contents/MacOS/AITokenBar`
 2. 将 `collector/` 与 `locales/` 打包至 `/Applications/AITokenBar.app/Contents/Resources/`
 3. 清除扩展属性并执行 ad-hoc 签名（`codesign --force --deep --sign -`）
 4. 启动 `AITokenBar.app`（支持 `./install.sh --no-launch` 仅安装不启动）

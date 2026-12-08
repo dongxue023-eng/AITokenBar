@@ -9,7 +9,7 @@ AITokenBar requires **macOS 13+**, **Node.js >= 22** (`node:sqlite` + `zlib.zstd
 ```bash
 uname -s          # Must be Darwin
 node -v           # Must be v22.x or newer (major >= 22)
-swiftc --version  # Required to compile AITokenBar.swift
+swiftc --version  # Required to compile Sources/*.swift
 ```
 
 If `node` is `< 22` or not on `PATH`, locate a Node 22+ binary (e.g. Homebrew `/opt/homebrew/bin/node`, `nvm`, `fnm`, `mise`) and export `AITOKENBAR_NODE=/path/to/node`, or install via `brew install node@22`.
@@ -24,7 +24,7 @@ Run from the repository root:
 
 What `install.sh` does:
 1. Hard-checks `node -v >= 22` (exits non-zero with an English error if missing/too old).
-2. Compiles `AITokenBar.swift` into `/Applications/AITokenBar.app/Contents/MacOS/AITokenBar`.
+2. Compiles `Sources/*.swift` into `/Applications/AITokenBar.app/Contents/MacOS/AITokenBar`.
 3. Copies `collector/` and `locales/` into `/Applications/AITokenBar.app/Contents/Resources/`.
 4. Ad-hoc signs `/Applications/AITokenBar.app` and writes the verified Node 22+ executable path (`nodePath`) to `~/Library/Application Support/AITokenBar/config.json`.
 5. Launches `AITokenBar.app` (pass `--no-launch` to build without launching).
@@ -50,6 +50,6 @@ pgrep -x AITokenBar
 
 ## 4. Architecture & Guardrails
 
-- **UI**: Single-file Swift + AppKit menu bar app in `AITokenBar.swift` (zero external Swift dependencies).
+- **UI**: Modular Swift + AppKit menu bar app in `Sources/` (`L10n.swift`, `Models.swift`, `DataStore.swift`, `LiveSpeed.swift`, `PopoverVC.swift`, `StatusBar.swift`, `main.swift`) with zero external Swift dependencies.
 - **Collectors**: Pure Node.js (`collector/collect.mjs`, `collector/report.mjs`, `collector/live-speed.mjs`, `collector/parsers/*.mjs`).
 - **Privacy & Network Boundary**: Collectors read **only** token counts, timestamps, and model names from local disk logs — never prompts, replies, code, or credentials, and collectors never make network requests. (Only `collector/refresh-pricing.mjs` fetches public LiteLLM pricing JSON in the background.)

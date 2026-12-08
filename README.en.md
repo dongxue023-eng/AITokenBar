@@ -62,9 +62,9 @@ After changing the system language or any of the above, restart AITokenBar for t
 
 ## Download & Install
 
-### Option 1: Release build (v0.1.0)
+### Option 1: Release build (v0.2.0)
 
-Download `AITokenBar-0.1.0-macos-arm64.zip` (Apple Silicon), unzip it, and move `AITokenBar.app` into Applications. The app is ad-hoc signed and not notarized, so on first launch macOS may block it — right-click the app and choose "Open". Node.js 22+ must be installed for the collector to run. There is no prebuilt package for Intel Macs yet — please use the build-from-source option below.
+Download `AITokenBar-0.2.0-macos-arm64.zip` (Apple Silicon), unzip it, and move `AITokenBar.app` into Applications. The app is ad-hoc signed and not notarized, so on first launch macOS may block it — right-click the app and choose "Open". Node.js 22+ must be installed for the collector to run. There is no prebuilt package for Intel Macs yet — please use the build-from-source option below.
 
 ### Option 2: Build from source
 
@@ -75,7 +75,7 @@ cd AITokenBar
 ```
 
 `install.sh` will:
-1. Compile `AITokenBar.swift` with `swiftc` into `/Applications/AITokenBar.app/Contents/MacOS/AITokenBar`
+1. Compile `Sources/*.swift` with `swiftc` into `/Applications/AITokenBar.app/Contents/MacOS/AITokenBar`
 2. Bundle `collector/` and `locales/` into `/Applications/AITokenBar.app/Contents/Resources/`
 3. Strip extended attributes and apply ad-hoc signing (`codesign --force --deep --sign -`)
 4. Launch `AITokenBar.app` (use `./install.sh --no-launch` to install without launching)

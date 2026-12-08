@@ -31,7 +31,7 @@
   "no_data": "データなし",
   "no_range": "該当データなし",
   "menu_refresh": "今すぐ更新",
-  "menu_export_csv": "CSV を書き出す…",
+  "menu_export_csv": "全データを CSV 書き出し…",
   "menu_login": "ログイン時に起動",
   "menu_quit": "AITokenBar を終了",
   "export_csv_title": "使用量 CSV を書き出す",

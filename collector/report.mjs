@@ -342,7 +342,7 @@ export function formatCsv(csvRows) {
         .join(','),
     );
   }
-  return lines.join('\n') + '\n';
+  return '\uFEFF' + lines.join('\n') + '\n';
 }
 
 function main() {

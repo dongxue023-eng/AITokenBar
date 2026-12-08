@@ -31,7 +31,7 @@
   "no_data": "尚無資料",
   "no_range": "尚無此範圍資料",
   "menu_refresh": "立即重新整理",
-  "menu_export_csv": "匯出 CSV…",
+  "menu_export_csv": "匯出全部 CSV…",
   "menu_login": "登入時啟動",
   "menu_quit": "結束 AITokenBar",
   "export_csv_title": "匯出用量 CSV",

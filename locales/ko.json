@@ -31,7 +31,7 @@
   "no_data": "데이터 없음",
   "no_range": "해당 기간 데이터 없음",
   "menu_refresh": "지금 새로고침",
-  "menu_export_csv": "CSV 내보내기…",
+  "menu_export_csv": "전체 CSV 내보내기…",
   "menu_login": "로그인 시 실행",
   "menu_quit": "AITokenBar 종료",
   "export_csv_title": "사용량 CSV 내보내기",

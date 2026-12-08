@@ -31,7 +31,7 @@
   "no_data": "Aucune donnée",
   "no_range": "Aucune donnée",
   "menu_refresh": "Actualiser",
-  "menu_export_csv": "Exporter en CSV…",
+  "menu_export_csv": "Exporter tout en CSV…",
   "menu_login": "Lancer à l'ouverture",
   "menu_quit": "Quitter AITokenBar",
   "export_csv_title": "Exporter l'utilisation en CSV",

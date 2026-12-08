@@ -998,7 +998,8 @@ test('汇总器: buildCsvRows 与 formatCsv 按日/来源/模型汇总并正确�
   assert.equal(csvRows[1].billingMode, 'metered');
 
   const csv = formatCsv(csvRows);
-  const lines = csv.trim().split('\n');
+  assert.ok(csv.startsWith('\uFEFF'), 'CSV 应包含 UTF-8 BOM');
+  const lines = csv.slice(1).trim().split('\n');
   assert.equal(lines.length, 3);
   assert.equal(lines[0], 'date,source,source_label,billing_mode,model,requests,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,reasoning_tokens,total_tokens,cost_usd');
   assert.ok(lines[1].includes('"custom,""model"""'));
