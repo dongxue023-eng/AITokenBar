@@ -59,6 +59,13 @@ export function isDir(p) {
   }
 }
 
+let walkMinMtimeMs = 0;
+
+/** 可选：限制 walk() 只收集 mtimeMs >= minMs 的文件（0 表示不限制）。用于实时速率探测跳过历史日志。 */
+export function setWalkMinMtime(minMs) {
+  walkMinMtimeMs = Number.isFinite(minMs) && minMs > 0 ? minMs : 0;
+}
+
 /** 递归遍历目录，收集满足 predicate 的文件路径。任何读取失败都静默跳过。 */
 export function walk(dir, predicate, acc = []) {
   let entries;
@@ -69,8 +76,18 @@ export function walk(dir, predicate, acc = []) {
   }
   for (const e of entries) {
     const p = path.join(dir, e.name);
-    if (e.isDirectory()) walk(p, predicate, acc);
-    else if (e.isFile() && predicate(p)) acc.push(p);
+    if (e.isDirectory()) {
+      walk(p, predicate, acc);
+    } else if (e.isFile() && predicate(p)) {
+      if (walkMinMtimeMs > 0) {
+        try {
+          if (fs.statSync(p).mtimeMs < walkMinMtimeMs) continue;
+        } catch {
+          continue;
+        }
+      }
+      acc.push(p);
+    }
   }
   return acc;
 }

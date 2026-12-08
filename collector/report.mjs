@@ -6,6 +6,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import {
   PRICING_AS_OF,
@@ -14,6 +15,7 @@ import {
   getPricing,
   litellmFetchedAt,
   resolveModel,
+  uncachedInputOf,
 } from './pricing.mjs';
 import { createParsers, UNSUPPORTED } from './parsers/index.mjs';
 
@@ -34,6 +36,7 @@ function localDay(ms) {
 function emptyBucket() {
   return {
     input: 0,
+    uncachedInput: 0,
     output: 0,
     cacheRead: 0,
     cacheWrite: 0,
@@ -62,8 +65,10 @@ function labelOf(source) {
 }
 
 function addRow(b, row) {
-  const { cost, priced } = costOf(row, optsFor(row.source));
+  const opts = optsFor(row.source);
+  const { cost, priced } = costOf(row, opts);
   b.input += row.input_tokens;
+  b.uncachedInput += uncachedInputOf(row, opts);
   b.output += row.output_tokens;
   b.cacheRead += row.cache_read;
   b.cacheWrite += row.cache_write;
@@ -75,10 +80,14 @@ function addRow(b, row) {
 }
 
 function round(b) {
-  for (const k of Object.keys(b)) {
-    b[k] = k === 'cost' ? Math.round(b[k] * 1e6) / 1e6 : Math.round(b[k]);
+  const { uncachedInput, ...rest } = b;
+  const promptInput = uncachedInput + b.cacheRead + b.cacheWrite;
+  for (const k of Object.keys(rest)) {
+    rest[k] = k === 'cost' ? Math.round(rest[k] * 1e6) / 1e6 : Math.round(rest[k]);
   }
-  return b;
+  rest.cacheHitRate =
+    promptInput > 0 ? Math.round((b.cacheRead / promptInput) * 10000) / 10000 : null;
+  return rest;
 }
 
 function dayOffset(baseDay, deltaDays) {
@@ -110,6 +119,7 @@ function buildRange(rows, key, label, from, to, today) {
   const bucket = emptyBucket();
   const bySource = {};
   const byModel = {};
+  const bySourceModel = {};
 
   for (const r of rows) {
     if (r.day < from || r.day > to) continue;
@@ -119,6 +129,9 @@ function buildRange(rows, key, label, from, to, today) {
     const mk = resolveModel(r.model) ?? `未定价:${r.model}`;
     (byModel[mk] ??= emptyBucket());
     addRow(byModel[mk], r);
+    (bySourceModel[r.source] ??= {});
+    (bySourceModel[r.source][mk] ??= emptyBucket());
+    addRow(bySourceModel[r.source][mk], r);
   }
 
   let metered = 0;
@@ -134,6 +147,9 @@ function buildRange(rows, key, label, from, to, today) {
       label: labelOf(name),
       subscription: isSubscription(name),
       ...round({ ...b }),
+      models: Object.entries(bySourceModel[name] || {})
+        .map(([mk, mb]) => modelEntry(mk, mb))
+        .sort((a, b) => b.total - a.total),
     }))
     .sort((a, b) => b.total - a.total);
 
@@ -162,25 +178,12 @@ function buildRange(rows, key, label, from, to, today) {
   };
 }
 
-function main() {
-  if (!fs.existsSync(DB_PATH)) {
-    process.stdout.write(JSON.stringify({ ok: false, error: 'db not found' }) + '\n');
-    process.exit(1);
-  }
-  const db = new DatabaseSync(DB_PATH, { readOnly: true });
-  const rows = db
-    .prepare(
-      `SELECT source, ts, day, model, input_tokens, output_tokens, cache_read, cache_write, reasoning
-         FROM usage ORDER BY ts ASC`,
-    )
-    .all();
-  db.close();
-
-  const today = localDay(Date.now());
+export function summarizeRows(rows, today = localDay(Date.now())) {
   const todayB = emptyBucket();
   const allB = emptyBucket();
   const bySource = {};
   const byModel = {};
+  const bySourceModel = {};
   const byDay = {};
   const unpricedModels = new Set();
 
@@ -194,6 +197,9 @@ function main() {
     const key = resolveModel(r.model) ?? `未定价:${r.model}`;
     (byModel[key] ??= emptyBucket());
     addRow(byModel[key], r);
+    (bySourceModel[r.source] ??= {});
+    (bySourceModel[r.source][key] ??= emptyBucket());
+    addRow(bySourceModel[r.source][key], r);
     if (!resolveModel(r.model)) unpricedModels.add(r.model);
 
     (byDay[r.day] ??= emptyBucket());
@@ -223,12 +229,148 @@ function main() {
       label: labelOf(name),
       subscription: isSubscription(name),
       ...round({ ...b }),
+      models: Object.entries(bySourceModel[name] || {})
+        .map(([mk, mb]) => modelEntry(mk, mb))
+        .sort((a, b) => b.total - a.total),
     }))
     .sort((a, b) => b.total - a.total);
 
   const models = Object.entries(byModel)
     .map(([key, b]) => modelEntry(key, b))
     .sort((a, b) => b.total - a.total);
+
+  return {
+    today: round(todayB),
+    total: round(allB),
+    costSplit: {
+      metered: Math.round(meteredCost * 1e6) / 1e6,
+      equivalent: Math.round(equivalentCost * 1e6) / 1e6,
+    },
+    sources,
+    models,
+    days: days.map((d) => ({ day: d, ...round({ ...byDay[d] }) })),
+    ranges,
+    unpricedModels: [...unpricedModels].sort(),
+  };
+}
+
+export function buildCsvRows(rows) {
+  const groups = new Map();
+  for (const r of rows) {
+    const mk = resolveModel(r.model) ?? `未定价:${r.model}`;
+    const p = !mk.startsWith('未定价:') ? getPricing(mk) : null;
+    const modelLabel = p ? p.label : r.model;
+    const key = `${r.day}\0${r.source}\0${mk}`;
+    let g = groups.get(key);
+    if (!g) {
+      g = {
+        date: r.day,
+        source: r.source,
+        sourceLabel: labelOf(r.source),
+        billingMode: isSubscription(r.source) ? 'subscription' : 'metered',
+        model: modelLabel,
+        bucket: emptyBucket(),
+      };
+      groups.set(key, g);
+    }
+    addRow(g.bucket, r);
+  }
+
+  return [...groups.values()]
+    .map((g) => {
+      const b = round(g.bucket);
+      return {
+        date: g.date,
+        source: g.source,
+        sourceLabel: g.sourceLabel,
+        billingMode: g.billingMode,
+        model: g.model,
+        requests: b.requests,
+        input: b.input,
+        output: b.output,
+        cacheRead: b.cacheRead,
+        cacheWrite: b.cacheWrite,
+        reasoning: b.reasoning,
+        total: b.total,
+        cost: b.cost,
+      };
+    })
+    .sort((a, b) => (a.date !== b.date ? b.date.localeCompare(a.date) : b.total - a.total));
+}
+
+function csvCell(v) {
+  const s = String(v ?? '');
+  if (/[",\r\n]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
+  return s;
+}
+
+export function formatCsv(csvRows) {
+  const header = [
+    'date',
+    'source',
+    'source_label',
+    'billing_mode',
+    'model',
+    'requests',
+    'input_tokens',
+    'output_tokens',
+    'cache_read_tokens',
+    'cache_write_tokens',
+    'reasoning_tokens',
+    'total_tokens',
+    'cost_usd',
+  ];
+  const lines = [header.join(',')];
+  for (const r of csvRows) {
+    lines.push(
+      [
+        r.date,
+        r.source,
+        r.sourceLabel,
+        r.billingMode,
+        r.model,
+        r.requests,
+        r.input,
+        r.output,
+        r.cacheRead,
+        r.cacheWrite,
+        r.reasoning,
+        r.total,
+        r.cost.toFixed(6),
+      ]
+        .map(csvCell)
+        .join(','),
+    );
+  }
+  return lines.join('\n') + '\n';
+}
+
+function main() {
+  const csvMode = process.argv.includes('--csv');
+  if (!fs.existsSync(DB_PATH)) {
+    if (csvMode) {
+      process.stderr.write('db not found\n');
+    } else {
+      process.stdout.write(JSON.stringify({ ok: false, error: 'db not found' }) + '\n');
+    }
+    process.exit(1);
+  }
+  const db = new DatabaseSync(DB_PATH, { readOnly: true });
+  const rows = db
+    .prepare(
+      `SELECT source, ts, day, model, input_tokens, output_tokens, cache_read, cache_write, reasoning
+         FROM usage ORDER BY ts ASC`,
+    )
+    .all();
+  db.close();
+
+  if (csvMode) {
+    process.stdout.write(formatCsv(buildCsvRows(rows)));
+    return;
+  }
+
+  const today = localDay(Date.now());
+  const summary = summarizeRows(rows, today);
 
   const supported = [];
   const detected = [];
@@ -254,20 +396,10 @@ function main() {
     day: today,
     pricingAsOf: PRICING_AS_OF,
     pricingFallbackAt: litellmFetchedAt(),
-    today: round(todayB),
-    total: round(allB),
-    costSplit: {
-      metered: Math.round(meteredCost * 1e6) / 1e6,
-      equivalent: Math.round(equivalentCost * 1e6) / 1e6,
-    },
-    sources,
-    models,
-    days: days.map((d) => ({ day: d, ...round({ ...byDay[d] }) })),
-    ranges,
+    ...summary,
     supported,
     detected,
     unsupported: UNSUPPORTED,
-    unpricedModels: [...unpricedModels].sort(),
     recordCount: rows.length,
   };
 
@@ -275,4 +407,6 @@ function main() {
   process.stdout.write(JSON.stringify(out, null, 2) + '\n');
 }
 
-main();
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main();
+}

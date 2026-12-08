@@ -366,6 +366,19 @@ export function isPeak(ms) {
 }
 
 /**
+ * 计算单条记录实际未命中缓存的输入 token 数（用于计费和缓存命中率分母）。
+ */
+export function uncachedInputOf(row, opts = {}) {
+  const input = Number(row.input_tokens) || 0;
+  const cacheRead = Number(row.cache_read) || 0;
+  const includesCache =
+    opts.inputIncludesCache !== undefined
+      ? opts.inputIncludesCache
+      : row.source === 'workbuddy';
+  return includesCache ? Math.max(0, input - cacheRead) : input;
+}
+
+/**
  * 计算单条记录的成本（USD）。row 为数据库行，字段名与 usage 表一致。
  * @param {object} row
  * @param {{inputIncludesCache?: boolean}} [opts] 该来源的 input 是否已含缓存读取。
@@ -378,10 +391,10 @@ export function costOf(row, opts = {}) {
   const p = getPricing(key);
   if (!p) return { cost: 0, priced: false, key: null };
 
-  const input = Number(row.input_tokens) || 0;
   const output = Number(row.output_tokens) || 0;
   const cacheRead = Number(row.cache_read) || 0;
   const cacheWrite = Number(row.cache_write) || 0;
+  const billableInput = uncachedInputOf(row, opts);
 
   let inP = p.input;
   let outP = p.output;
@@ -402,12 +415,6 @@ export function costOf(row, opts = {}) {
   // input 是否已含缓存读取，各来源口径不同（由 parser 的 inputIncludesCache 标记）：
   //   Antigravity / DSH / Claude Code / OpenCode：input 不含 cacheRead，分开计。
   //   WorkBuddy / Codex / Gemini CLI / Copilot：input 已含 cached，需扣除避免重复计费。
-  const includesCache =
-    opts.inputIncludesCache !== undefined
-      ? opts.inputIncludesCache
-      : row.source === 'workbuddy';
-  const billableInput = includesCache ? Math.max(0, input - cacheRead) : input;
-
   const M = 1_000_000;
   const cost =
     (billableInput / M) * inP +

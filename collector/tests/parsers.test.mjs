@@ -38,6 +38,9 @@ import { create as goose } from '../parsers/goose.mjs';
 import { create as zed } from '../parsers/zed.mjs';
 import { create as droid } from '../parsers/droid.mjs';
 import { createParsers, UNSUPPORTED } from '../parsers/index.mjs';
+import { summarizeRows, buildCsvRows, formatCsv } from '../report.mjs';
+import { setWalkMinMtime, walk } from '../lib.mjs';
+import { SpeedTracker } from '../live-speed.mjs';
 
 function tmp() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'aitokenbar-test-'));
@@ -851,4 +854,152 @@ test('注册表: 全部 parser 在空环境下 scan 不抛异常', () => {
     assert.equal(p.detect(), false, `${p.id} 在空环境下应 detect=false`);
     assert.deepEqual(p.scan(), [], `${p.id} 在空环境下应返回空数组`);
   }
+});
+
+test('汇总器: 缓存命中率按 inputIncludesCache 正确区分口径', () => {
+  const s = summarizeRows(
+    [
+      // antigravity: inputIncludesCache=false -> promptInput = 200 + 800 = 1000 -> hit = 0.8
+      {
+        source: 'antigravity',
+        ts: 1700000000000,
+        day: '2026-12-08',
+        model: 'gemini-4-hydrogen',
+        input_tokens: 200,
+        output_tokens: 50,
+        cache_read: 800,
+        cache_write: 0,
+        reasoning: 0,
+      },
+      // workbuddy: inputIncludesCache=true -> uncached = 1000 - 900 = 100, promptInput = 1000 -> hit = 0.9
+      {
+        source: 'workbuddy',
+        ts: 1700000001000,
+        day: '2026-12-08',
+        model: 'glm-5.4',
+        input_tokens: 1000,
+        output_tokens: 20,
+        cache_read: 900,
+        cache_write: 0,
+        reasoning: 0,
+      },
+    ],
+    '2026-12-08',
+  );
+  // 合并总计: cacheRead = 1700, promptInput = 1000 + 1000 = 2000 -> 0.85
+  assert.equal(s.today.cacheHitRate, 0.85);
+  assert.equal(s.sources.find((x) => x.name === 'antigravity')?.cacheHitRate, 0.8);
+  assert.equal(s.sources.find((x) => x.name === 'workbuddy')?.cacheHitRate, 0.9);
+
+  const empty = summarizeRows([], '2026-12-08');
+  assert.equal(empty.today.cacheHitRate, null);
+});
+
+// ---------- 实时速率探测 ----------
+
+test('lib: setWalkMinMtime 只过滤旧文件且结束后可完整恢复', () => {
+  const root = tmp();
+  const oldFile = path.join(root, 'old.jsonl');
+  const newFile = path.join(root, 'new.jsonl');
+  fs.writeFileSync(oldFile, '{}\n');
+  fs.writeFileSync(newFile, '{}\n');
+  const nowSec = Date.now() / 1000;
+  fs.utimesSync(oldFile, nowSec - 600, nowSec - 600);
+  fs.utimesSync(newFile, nowSec, nowSec);
+
+  setWalkMinMtime(Date.now() - 60_000);
+  try {
+    const recent = walk(root, (p) => p.endsWith('.jsonl'));
+    assert.deepEqual(recent, [newFile]);
+  } finally {
+    setWalkMinMtime(0);
+  }
+  const all = walk(root, (p) => p.endsWith('.jsonl')).sort();
+  assert.deepEqual(all, [newFile, oldFile].sort());
+});
+
+test('live-speed: SpeedTracker 基线建立、流式增量累加与滑动窗口衰减归零', () => {
+  const tracker = new SpeedTracker({ windowMs: 12_000, minSpanSec: 2.0, pollSec: 1.5, maxEventAgeMs: 120_000 });
+  const labels = new Map([['antigravity', 'Antigravity']]);
+  const t0 = 1_700_000_000_000;
+
+  // 首轮建立基线，历史行不计入实时速度
+  const s0 = tracker.ingest(
+    [{ source: 'antigravity', ts: t0 - 1000, model: 'gemini', output: 500, reasoning: 0, dedup: 'd0' }],
+    t0,
+    labels,
+  );
+  assert.equal(s0.tokPerSec, 0);
+  assert.equal(s0.active, false);
+
+  // 新消息到达（100 output tokens），首拍按 minSpanSec=2.0s -> 50 tok/s
+  const s1 = tracker.ingest(
+    [
+      { source: 'antigravity', ts: t0 - 1000, model: 'gemini', output: 500, reasoning: 0, dedup: 'd0' },
+      { source: 'antigravity', ts: t0 + 1500, model: 'gemini', output: 100, reasoning: 0, dedup: 'd1' },
+    ],
+    t0 + 1500,
+    labels,
+  );
+  assert.equal(s1.tokPerSec, 50);
+  assert.equal(s1.active, true);
+  assert.equal(s1.source, 'Antigravity');
+  assert.equal(s1.windowTokens, 100);
+
+  // 同一 dedup 流式增长到 240（增量 +140，窗口累计 240，age=1.5s, span=3.0s -> 80 tok/s）
+  const s2 = tracker.ingest(
+    [{ source: 'antigravity', ts: t0 + 3000, model: 'gemini', output: 240, reasoning: 0, dedup: 'd1' }],
+    t0 + 3000,
+    labels,
+  );
+  assert.equal(s2.windowTokens, 240);
+  assert.equal(s2.tokPerSec, 80);
+
+  // 超过 12s 窗口后所有事件过期，自动归零
+  const s3 = tracker.ingest([], t0 + 16_000, labels);
+  assert.equal(s3.tokPerSec, 0);
+  assert.equal(s3.active, false);
+  assert.equal(s3.windowTokens, 0);
+});
+
+// ---------- 点工具筛模型 & CSV 导出 ----------
+
+test('汇总器: 每个来源保留各自的模型明细并按 total 降序', () => {
+  const s = summarizeRows(
+    [
+      { source: 'antigravity', ts: 1700000000000, day: '2026-12-08', model: 'gemini-4-hydrogen', input_tokens: 100, output_tokens: 50, cache_read: 0, cache_write: 0, reasoning: 0 },
+      { source: 'antigravity', ts: 1700000001000, day: '2026-12-08', model: 'claude-opus-5-5', input_tokens: 500, output_tokens: 200, cache_read: 0, cache_write: 0, reasoning: 0 },
+      { source: 'dsh', ts: 1700000002000, day: '2026-12-08', model: 'deepseek-chat', input_tokens: 300, output_tokens: 100, cache_read: 0, cache_write: 0, reasoning: 0 },
+    ],
+    '2026-12-08',
+  );
+  const todayRange = s.ranges.find((r) => r.key === 'today');
+  const ag = todayRange.sources.find((x) => x.name === 'antigravity');
+  const dsh = todayRange.sources.find((x) => x.name === 'dsh');
+  assert.equal(ag.models.length, 2);
+  assert.ok(ag.models[0].total >= ag.models[1].total);
+  assert.equal(dsh.models.length, 1);
+  assert.ok(dsh.models.every((m) => m.key !== 'gemini-4-hydrogen'));
+});
+
+test('汇总器: buildCsvRows 与 formatCsv 按日/来源/模型汇总并正确转义', () => {
+  const csvRows = buildCsvRows([
+    { source: 'dsh', ts: 1700000000000, day: '2026-12-07', model: 'deepseek-chat', input_tokens: 1000, output_tokens: 200, cache_read: 500, cache_write: 0, reasoning: 0 },
+    { source: 'dsh', ts: 1700000001000, day: '2026-12-07', model: 'deepseek-chat', input_tokens: 2000, output_tokens: 300, cache_read: 100, cache_write: 0, reasoning: 0 },
+    { source: 'antigravity', ts: 1700000002000, day: '2026-12-08', model: 'custom,"model"', input_tokens: 100, output_tokens: 50, cache_read: 0, cache_write: 0, reasoning: 10 },
+  ]);
+  assert.equal(csvRows.length, 2);
+  assert.equal(csvRows[0].date, '2026-12-08');
+  assert.equal(csvRows[0].billingMode, 'subscription');
+  assert.equal(csvRows[1].requests, 2);
+  assert.equal(csvRows[1].input, 3000);
+  assert.equal(csvRows[1].output, 500);
+  assert.equal(csvRows[1].cacheRead, 600);
+  assert.equal(csvRows[1].billingMode, 'metered');
+
+  const csv = formatCsv(csvRows);
+  const lines = csv.trim().split('\n');
+  assert.equal(lines.length, 3);
+  assert.equal(lines[0], 'date,source,source_label,billing_mode,model,requests,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,reasoning_tokens,total_tokens,cost_usd');
+  assert.ok(lines[1].includes('"custom,""model"""'));
 });

@@ -6,6 +6,9 @@ English | [中文](README.md)
 
 `License: MIT` · `macOS 13+` · `Swift + AppKit` · `Node.js 22+`
 
+> **Requirements**: macOS 13+ · Node.js >= 22 · Xcode Command Line Tools (`swiftc`)
+> **One-Line Install**: `git clone https://github.com/dongxue023-eng/AITokenBar.git AITokenBar && cd AITokenBar && ./install.sh`
+
 <p align="center">
   <img src="assets/preview.png" width="380" alt="AITokenBar in the macOS menu bar with its frosted-glass stats popover" />
 </p>

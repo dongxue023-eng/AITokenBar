@@ -7,6 +7,9 @@
 
 `License: MIT` · `macOS 13+` · `Swift + AppKit` · `Node.js 22+`
 
+> **环境要求**：macOS 13+ · Node.js >= 22 · Xcode Command Line Tools (`swiftc`)
+> **一键安装**：`git clone https://github.com/dongxue023-eng/AITokenBar.git AITokenBar && cd AITokenBar && ./install.sh`
+
 <p align="center">
   <img src="assets/preview.png" width="380" alt="AITokenBar macOS 菜单栏与毛玻璃统计面板实拍" />
 </p>

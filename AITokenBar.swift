@@ -1,6 +1,8 @@
 import AppKit
 import Foundation
+import QuartzCore
 import ServiceManagement
+import UniformTypeIdentifiers
 
 // MARK: - 本地化（加载 locales/*.json，按系统首选语言自动匹配，支持 AITOKENBAR_LANG 覆盖）
 
@@ -11,7 +13,7 @@ enum L10n {
         "token_unit": "tokens",
         "cost_req_one": "API-equivalent · {n} req",
         "cost_req_many": "API-equivalent · {n} reqs",
-        "in": "In", "out": "Out", "cache": "Cache",
+        "in": "In", "out": "Out", "cache": "Cache", "cache_hit": "Cache hit",
         "sources": "Sources", "sub": "Sub", "paygo": "Pay-go", "models": "Models",
         "metered": "Pay-as-you-go", "equivalent": "API-equivalent",
         "disclaimer": "Subscription tools are estimated at official API list prices.",
@@ -21,9 +23,11 @@ enum L10n {
         "list_sep": ", ",
         "pricing_at": "Pricing {d}", "updated_at": "Updated {t}",
         "no_data": "No data yet", "no_range": "No data in range",
-        "menu_refresh": "Refresh", "menu_login": "Launch at Login", "menu_quit": "Quit AITokenBar",
+        "menu_refresh": "Refresh", "menu_export_csv": "Export CSV…", "menu_login": "Launch at Login", "menu_quit": "Quit AITokenBar",
+        "export_csv_title": "Export Usage CSV", "export_csv_failed": "CSV Export Failed",
         "err_no_node": "Node.js not found", "err_missing": "Missing {s}",
         "err_launch": "Failed to launch node", "err_exit": "Exit code {c}",
+        "speed_tooltip": "Output speed: {rate} · {src} · {n} tok / 12s",
     ]
 
     private static let localesDir: URL? = {
@@ -130,6 +134,7 @@ struct Bucket: Decodable {
     var cost: Double
     var requests: Int
     var unpricedTokens: Int
+    var cacheHitRate: Double?
 }
 
 struct SourceItem: Decodable {
@@ -139,6 +144,8 @@ struct SourceItem: Decodable {
     var total: Int
     var cost: Double
     var requests: Int
+    var cacheHitRate: Double?
+    var models: [ModelItem]?
 
     /// 优先用采集器给的 label（新增 Agent 无需改 Swift），缺失时回退到本地映射。
     var displayName: String { label ?? Fmt.sourceName(name) }
@@ -151,6 +158,7 @@ struct ModelItem: Decodable {
     var priced: Bool
     var total: Int
     var cost: Double
+    var cacheHitRate: Double?
 }
 
 struct RangeData: Decodable {
@@ -223,6 +231,11 @@ enum Fmt {
         return "$0.00"
     }
 
+    static func percent(_ v: Double?) -> String {
+        guard let v = v, v.isFinite else { return "—" }
+        return String(format: "%.1f%%", max(0, min(1, v)) * 100)
+    }
+
     static func sourceName(_ raw: String) -> String {
         switch raw {
         case "antigravity": return "Antigravity"
@@ -241,6 +254,14 @@ enum Fmt {
         let o = DateFormatter()
         o.dateFormat = "HH:mm"
         return o.string(from: d)
+    }
+
+    static func speed(_ tokPerSec: Double) -> String {
+        let v = max(0, tokPerSec)
+        if v < 0.05 { return "0.0 tok/s" }
+        if v < 100 { return String(format: "%.1f tok/s", v) }
+        if v < 1000 { return String(format: "%.0f tok/s", v) }
+        return String(format: "%.1fK tok/s", v / 1000)
     }
 }
 
@@ -292,7 +313,7 @@ final class DataStore {
     private let dir = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Library/Application Support/AITokenBar")
     /// 采集器脚本目录：环境变量 > ~/AITokenBar/collector > App Resources > Application Support。
-    private let collectorDir: URL = {
+    let collectorDir: URL = {
         let fm = FileManager.default
         if let env = ProcessInfo.processInfo.environment["AITOKENBAR_COLLECTOR_DIR"]
             ?? ProcessInfo.processInfo.environment["LUMEN_COLLECTOR_DIR"],
@@ -333,11 +354,20 @@ final class DataStore {
         return nil
     }
 
-    private func findNode() -> String? {
+    private func configuredNodePath() -> String? {
+        let url = dir.appendingPathComponent("config.json")
+        guard let data = try? Data(contentsOf: url),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let path = obj["nodePath"] as? String, !path.isEmpty else { return nil }
+        return path
+    }
+
+    func findNode() -> String? {
         let fm = FileManager.default
         if let env = ProcessInfo.processInfo.environment["AITOKENBAR_NODE"]
             ?? ProcessInfo.processInfo.environment["LUMEN_NODE"],
            fm.isExecutableFile(atPath: env) { return env }
+        if let cfg = configuredNodePath(), fm.isExecutableFile(atPath: cfg) { return cfg }
         let home = fm.homeDirectoryForCurrentUser
         let candidates = [
             "/opt/homebrew/bin/node",
@@ -447,6 +477,50 @@ final class DataStore {
         }
     }
 
+    func exportCsv(_ done: @escaping (Result<Data, Error>) -> Void) {
+        queue.async { [weak self] in
+            guard let self = self else { return }
+            guard let node = self.findNode() else {
+                DispatchQueue.main.async {
+                    done(.failure(NSError(domain: "AITokenBar", code: 1, userInfo: [NSLocalizedDescriptionKey: L10n.s("err_no_node")])))
+                }
+                return
+            }
+            let script = self.collectorDir.appendingPathComponent("report.mjs").path
+            guard FileManager.default.fileExists(atPath: script) else {
+                DispatchQueue.main.async {
+                    done(.failure(NSError(domain: "AITokenBar", code: 2, userInfo: [NSLocalizedDescriptionKey: L10n.s("err_missing", ["{s}": script])])))
+                }
+                return
+            }
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: node)
+            p.arguments = ["--no-warnings", script, "--csv"]
+            let outPipe = Pipe()
+            let errPipe = Pipe()
+            p.standardOutput = outPipe
+            p.standardError = errPipe
+            do { try p.run() } catch {
+                DispatchQueue.main.async {
+                    done(.failure(NSError(domain: "AITokenBar", code: 3, userInfo: [NSLocalizedDescriptionKey: L10n.s("err_launch")])))
+                }
+                return
+            }
+            let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
+            let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+            p.waitUntilExit()
+            if p.terminationStatus != 0 {
+                let msg = String(data: errData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let text = msg.isEmpty ? L10n.s("err_exit", ["{c}": "\(p.terminationStatus)"]) : String(msg.prefix(160))
+                DispatchQueue.main.async {
+                    done(.failure(NSError(domain: "AITokenBar", code: Int(p.terminationStatus), userInfo: [NSLocalizedDescriptionKey: text])))
+                }
+                return
+            }
+            DispatchQueue.main.async { done(.success(outData)) }
+        }
+    }
+
     private func run(node: String, script: String) -> String? {
         guard FileManager.default.fileExists(atPath: script) else {
             return L10n.s("err_missing", ["{s}": script])
@@ -498,12 +572,375 @@ enum LoginItem {
     }
 }
 
+// MARK: - 实时速率探测与动效
+
+struct LiveSpeedSnapshot: Decodable {
+    var tokPerSec: Double
+    var active: Bool
+    var windowTokens: Int
+    var source: String?
+    var model: String?
+}
+
+final class LiveSpeedMonitor {
+    private let queue = DispatchQueue(label: "aitokenbar.livespeed", qos: .utility)
+    private var process: Process?
+    private var outHandle: FileHandle?
+    private var buffer = Data()
+    private var isStopped = false
+    private var restartDelay: TimeInterval = 2
+
+    var onUpdate: ((LiveSpeedSnapshot) -> Void)?
+
+    func start() {
+        queue.async { [weak self] in
+            guard let self = self, !self.isStopped, self.process == nil else { return }
+            self.launch()
+        }
+    }
+
+    func stop() {
+        queue.sync {
+            isStopped = true
+            outHandle?.readabilityHandler = nil
+            outHandle = nil
+            if let p = process, p.isRunning { p.terminate() }
+            process = nil
+        }
+    }
+
+    private func launch() {
+        guard !isStopped else { return }
+        guard let node = DataStore.shared.findNode() else {
+            scheduleRestart()
+            return
+        }
+        let script = DataStore.shared.collectorDir.appendingPathComponent("live-speed.mjs").path
+        guard FileManager.default.fileExists(atPath: script) else { return }
+
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: node)
+        p.arguments = ["--no-warnings", script]
+        let pipe = Pipe()
+        p.standardOutput = pipe
+        p.standardError = FileHandle.nullDevice
+
+        let handle = pipe.fileHandleForReading
+        buffer.removeAll(keepingCapacity: true)
+        handle.readabilityHandler = { [weak self] fh in
+            let chunk = fh.availableData
+            guard let self = self else { return }
+            if chunk.isEmpty {
+                fh.readabilityHandler = nil
+                return
+            }
+            self.queue.async {
+                self.consume(chunk)
+            }
+        }
+
+        p.terminationHandler = { [weak self] _ in
+            guard let self = self else { return }
+            self.queue.async {
+                self.outHandle?.readabilityHandler = nil
+                self.outHandle = nil
+                self.process = nil
+                if !self.isStopped {
+                    self.scheduleRestart()
+                }
+            }
+        }
+
+        do {
+            try p.run()
+            process = p
+            outHandle = handle
+            restartDelay = 2
+        } catch {
+            handle.readabilityHandler = nil
+            scheduleRestart()
+        }
+    }
+
+    private func consume(_ chunk: Data) {
+        buffer.append(chunk)
+        let newline = Data([0x0A])
+        while let range = buffer.range(of: newline) {
+            let lineData = buffer.subdata(in: buffer.startIndex..<range.lowerBound)
+            buffer.removeSubrange(buffer.startIndex..<range.upperBound)
+            guard !lineData.isEmpty,
+                  let snap = try? JSONDecoder().decode(LiveSpeedSnapshot.self, from: lineData) else { continue }
+            DispatchQueue.main.async { [weak self] in
+                self?.onUpdate?(snap)
+            }
+        }
+    }
+
+    private func scheduleRestart() {
+        guard !isStopped else { return }
+        let delay = restartDelay
+        restartDelay = min(30, restartDelay * 2)
+        queue.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self = self, !self.isStopped, self.process == nil else { return }
+            self.launch()
+        }
+    }
+}
+
+private final class WaveformIndicatorView: NSView {
+    private let bars: [CALayer] = (0..<3).map { _ in CALayer() }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        for bar in bars {
+            bar.cornerRadius = 1.0
+            layer?.addSublayer(bar)
+        }
+        updateBarColors()
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override var intrinsicContentSize: NSSize { NSSize(width: 10, height: 12) }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateBarColors()
+    }
+
+    private func updateBarColors() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            let color = NSColor.labelColor.cgColor
+            for bar in bars { bar.backgroundColor = color }
+        }
+    }
+
+    func update(phase: Double, amplitude: Double, tintAlpha: CGFloat) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let clampedAmp = max(0, min(1, amplitude))
+        let totalH: CGFloat = bounds.height > 0 ? bounds.height : 12
+        for (i, bar) in bars.enumerated() {
+            let wave = 0.5 + 0.5 * sin(phase + Double(i) * 1.35)
+            let h = CGFloat(2.5 + 8.5 * clampedAmp * (0.25 + 0.75 * wave))
+            let roundedH = (h * 2).rounded() / 2
+            let y = ((totalH - roundedH) / 2.0 * 2).rounded() / 2
+            bar.frame = CGRect(x: CGFloat(i) * 4.0, y: y, width: 2.0, height: roundedH)
+            bar.opacity = Float(max(0, min(1, tintAlpha)))
+        }
+        CATransaction.commit()
+    }
+}
+
+private final class StatusBarContentView: NSView {
+    private enum OverlayState {
+        case idle
+        case active
+        case holdingZero
+    }
+
+    private let summaryLabel: NSTextField
+    private let speedContainer = NSView()
+    private let waveform = WaveformIndicatorView()
+    private let speedLabel: NSTextField
+    private let sidePadding: CGFloat = 10
+
+    private var state: OverlayState = .idle
+    private var targetSpeed: Double = 0
+    private var displayedSpeed: Double = 0
+    private var phase: Double = 0
+    private var summaryAlpha: CGFloat = 1
+    private var speedAlpha: CGFloat = 0
+    private var zeroHoldRemaining: Double = 0
+    private var currentWidth: CGFloat = 80
+    private var animTimer: Timer?
+
+    var onWidthChange: ((CGFloat) -> Void)?
+
+    override init(frame frameRect: NSRect) {
+        summaryLabel = NSTextField(labelWithString: "AITokenBar")
+        summaryLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+        summaryLabel.textColor = .labelColor
+        summaryLabel.alignment = .center
+
+        speedLabel = NSTextField(labelWithString: "0.0 tok/s")
+        speedLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+        speedLabel.textColor = .labelColor
+        speedLabel.alignment = .left
+
+        super.init(frame: frameRect)
+        wantsLayer = true
+        autoresizingMask = [.width, .height]
+
+        speedContainer.wantsLayer = true
+        speedContainer.alphaValue = 0
+        speedContainer.addSubview(waveform)
+        speedContainer.addSubview(speedLabel)
+
+        addSubview(summaryLabel)
+        addSubview(speedContainer)
+
+        currentWidth = desiredWidth()
+        waveform.update(phase: 0, amplitude: 0, tintAlpha: 0)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    deinit {
+        animTimer?.invalidate()
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func layout() {
+        super.layout()
+        let b = bounds
+        let sumSize = summaryLabel.fittingSize
+        summaryLabel.frame = NSRect(
+            x: ((b.width - sumSize.width) / 2).rounded(),
+            y: ((b.height - sumSize.height) / 2).rounded(),
+            width: sumSize.width,
+            height: sumSize.height
+        )
+
+        let wfSize = waveform.intrinsicContentSize
+        let spSize = speedLabel.fittingSize
+        let gap: CGFloat = 5
+        let totalW = wfSize.width + gap + spSize.width
+        let totalH = max(wfSize.height, spSize.height)
+        speedContainer.frame = NSRect(
+            x: ((b.width - totalW) / 2).rounded(),
+            y: ((b.height - totalH) / 2).rounded(),
+            width: totalW,
+            height: totalH
+        )
+        waveform.frame = NSRect(
+            x: 0,
+            y: ((totalH - wfSize.height) / 2).rounded(),
+            width: wfSize.width,
+            height: wfSize.height
+        )
+        speedLabel.frame = NSRect(
+            x: wfSize.width + gap,
+            y: ((totalH - spSize.height) / 2).rounded(),
+            width: spSize.width,
+            height: spSize.height
+        )
+    }
+
+    func updateSummaryText(_ text: String) {
+        summaryLabel.stringValue = text
+        needsLayout = true
+        if state == .idle && animTimer == nil {
+            let w = desiredWidth()
+            currentWidth = w
+            onWidthChange?(ceil(w))
+        }
+    }
+
+    func applyLiveSnapshot(_ snap: LiveSpeedSnapshot) {
+        targetSpeed = max(0, snap.tokPerSec)
+        if snap.active && targetSpeed >= 0.1 {
+            state = .active
+            zeroHoldRemaining = 0
+            ensureTimerRunning()
+        } else if state == .active {
+            ensureTimerRunning()
+        }
+    }
+
+    func preferredWidth() -> CGFloat {
+        ceil(currentWidth)
+    }
+
+    private func desiredWidth() -> CGFloat {
+        let sumW = summaryLabel.fittingSize.width + sidePadding * 2
+        if state == .idle { return sumW }
+        let spW = waveform.intrinsicContentSize.width + 5 + speedLabel.fittingSize.width + sidePadding * 2
+        return spW
+    }
+
+    private func ensureTimerRunning() {
+        guard animTimer == nil else { return }
+        let t = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in
+            self?.tick()
+        }
+        RunLoop.main.add(t, forMode: .common)
+        animTimer = t
+    }
+
+    private func tick() {
+        let dt = 0.05
+        displayedSpeed += (targetSpeed - displayedSpeed) * 0.25
+        if targetSpeed < 0.1 && displayedSpeed < 0.15 {
+            displayedSpeed = 0
+        }
+
+        if state == .active && targetSpeed < 0.1 && displayedSpeed == 0 {
+            state = .holdingZero
+            zeroHoldRemaining = 4.0
+        } else if state == .holdingZero {
+            zeroHoldRemaining -= dt
+            if zeroHoldRemaining <= 0 {
+                state = .idle
+            }
+        }
+
+        let normAmp = state == .holdingZero ? 0.08 : min(1.0, max(0.0, log10(1.0 + displayedSpeed) / 2.2))
+        phase += dt * (4.5 + normAmp * 6.5)
+
+        let targetSummaryAlpha: CGFloat = (state == .idle) ? 1.0 : 0.0
+        let targetSpeedAlpha: CGFloat
+        switch state {
+        case .active: targetSpeedAlpha = 1.0
+        case .holdingZero: targetSpeedAlpha = 0.55
+        case .idle: targetSpeedAlpha = 0.0
+        }
+
+        summaryAlpha += (targetSummaryAlpha - summaryAlpha) * 0.22
+        speedAlpha += (targetSpeedAlpha - speedAlpha) * 0.22
+        if abs(targetSummaryAlpha - summaryAlpha) < 0.01 { summaryAlpha = targetSummaryAlpha }
+        if abs(targetSpeedAlpha - speedAlpha) < 0.01 { speedAlpha = targetSpeedAlpha }
+
+        speedLabel.stringValue = Fmt.speed(displayedSpeed)
+        summaryLabel.alphaValue = summaryAlpha
+        speedContainer.alphaValue = speedAlpha
+        waveform.update(phase: phase, amplitude: normAmp, tintAlpha: speedAlpha)
+        needsLayout = true
+
+        let targetW = desiredWidth()
+        currentWidth += (targetW - currentWidth) * 0.25
+        if abs(targetW - currentWidth) < 0.5 { currentWidth = targetW }
+        onWidthChange?(ceil(currentWidth))
+
+        if state == .idle && summaryAlpha >= 0.99 && speedAlpha <= 0.01 && abs(targetW - currentWidth) < 0.5 {
+            summaryAlpha = 1
+            speedAlpha = 0
+            summaryLabel.alphaValue = 1
+            speedContainer.alphaValue = 0
+            currentWidth = targetW
+            onWidthChange?(ceil(currentWidth))
+            animTimer?.invalidate()
+            animTimer = nil
+        }
+    }
+}
+
 // MARK: - 状态栏
 
 final class StatusBar {
     let item: NSStatusItem
     private var popover: NSPopover?
     private var timer: Timer?
+    private let contentView = StatusBarContentView()
+    private let speedMonitor = LiveSpeedMonitor()
 
     /// 当前选中的时间范围，面板与状态栏共用。
     var currentRange = "today" {
@@ -519,9 +956,23 @@ final class StatusBar {
             b.target = self
             b.action = #selector(handleClick)
             b.sendAction(on: [.leftMouseUp, .rightMouseUp])
-            b.font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+            b.title = ""
             b.imagePosition = .noImage
+            contentView.frame = b.bounds
+            b.addSubview(contentView)
+            contentView.onWidthChange = { [weak self] width in
+                guard let self = self else { return }
+                if abs(self.item.length - width) >= 0.5 {
+                    self.item.length = width
+                }
+            }
+            item.length = contentView.preferredWidth()
         }
+
+        speedMonitor.onUpdate = { [weak self] snap in
+            self?.handleLiveSpeed(snap)
+        }
+        speedMonitor.start()
 
         DataStore.shared.onChange = { [weak self] in self?.render() }
         DataStore.shared.loadCached()
@@ -533,19 +984,38 @@ final class StatusBar {
         }
     }
 
+    func shutdown() {
+        timer?.invalidate()
+        timer = nil
+        speedMonitor.stop()
+    }
+
+    private func handleLiveSpeed(_ snap: LiveSpeedSnapshot) {
+        contentView.applyLiveSnapshot(snap)
+        if snap.active && snap.windowTokens > 0 {
+            let src = snap.source ?? "AI"
+            item.button?.toolTip = L10n.s("speed_tooltip", [
+                "{rate}": Fmt.speed(snap.tokPerSec),
+                "{src}": src,
+                "{n}": "\(snap.windowTokens)",
+            ])
+        } else {
+            item.button?.toolTip = nil
+        }
+    }
+
     func render() {
-        guard let b = item.button else { return }
         if DataStore.shared.isRefreshing {
-            b.title = "  ···  "
+            contentView.updateSummaryText("···")
             return
         }
         guard let s = DataStore.shared.summary,
               let r = s.range(currentRange) else {
-            b.title = "  AITokenBar  "
+            contentView.updateSummaryText("AITokenBar")
             return
         }
         let t = r.bucket
-        b.title = "  \(Fmt.tokens(t.total))  ·  \(Fmt.money(t.cost))  "
+        contentView.updateSummaryText("\(Fmt.tokens(t.total))  ·  \(Fmt.money(t.cost))")
         (popover?.contentViewController as? PopoverVC)?.reload()
     }
 
@@ -554,6 +1024,7 @@ final class StatusBar {
             popover?.close()
             let menu = NSMenu()
             menu.addItem(withTitle: L10n.s("menu_refresh"), action: #selector(refreshNow), keyEquivalent: "r")
+            menu.addItem(withTitle: L10n.s("menu_export_csv"), action: #selector(exportCsv), keyEquivalent: "")
             let login = NSMenuItem(title: L10n.s("menu_login"), action: #selector(toggleLogin), keyEquivalent: "")
             login.state = LoginItem.isEnabled ? .on : .off
             menu.addItem(login)
@@ -570,6 +1041,37 @@ final class StatusBar {
 
     @objc private func refreshNow() {
         DataStore.shared.refresh()
+    }
+
+    @objc private func exportCsv() {
+        NSApp.activate(ignoringOtherApps: true)
+        let panel = NSSavePanel()
+        panel.title = L10n.s("export_csv_title")
+        panel.allowedContentTypes = [.commaSeparatedText]
+        panel.canCreateDirectories = true
+        let df = DateFormatter()
+        df.dateFormat = "yyyy-MM-dd"
+        panel.nameFieldStringValue = "aitokenbar-usage-\(df.string(from: Date())).csv"
+        guard panel.runModal() == .OK, let dest = panel.url else { return }
+
+        DataStore.shared.exportCsv { result in
+            switch result {
+            case .success(let data):
+                do {
+                    try data.write(to: dest, options: .atomic)
+                } catch {
+                    let alert = NSAlert()
+                    alert.messageText = L10n.s("export_csv_failed")
+                    alert.informativeText = error.localizedDescription
+                    alert.runModal()
+                }
+            case .failure(let error):
+                let alert = NSAlert()
+                alert.messageText = L10n.s("export_csv_failed")
+                alert.informativeText = error.localizedDescription
+                alert.runModal()
+            }
+        }
     }
 
     @objc private func toggleLogin() {
@@ -605,6 +1107,23 @@ final class PopoverVC: NSViewController {
         override var isFlipped: Bool { true }
     }
 
+    private final class ClickableSourceView: NSView {
+        var onTap: (() -> Void)?
+
+        override func resetCursorRects() {
+            addCursorRect(bounds, cursor: .pointingHand)
+        }
+
+        override func mouseUp(with event: NSEvent) {
+            let pt = convert(event.locationInWindow, from: nil)
+            if bounds.contains(pt) {
+                onTap?()
+            } else {
+                super.mouseUp(with: event)
+            }
+        }
+    }
+
     private let scroll = NSScrollView()
     private let stack = NSStackView()
     private let width: CGFloat = 328
@@ -612,6 +1131,7 @@ final class PopoverVC: NSViewController {
 
     var currentRange = "today"
     var onRangeChange: ((String) -> Void)?
+    private var selectedSource: String?
 
     private static let rangeKeys = ["today", "week", "month", "all"]
     private static var rangeNames: [String] { L10n.rangeShort }
@@ -741,6 +1261,11 @@ final class PopoverVC: NSViewController {
         reload()
     }
 
+    private func toggleSource(_ name: String) {
+        selectedSource = (selectedSource == name) ? nil : name
+        reload()
+    }
+
     // ---- 内容 ----
 
     func reload() {
@@ -783,7 +1308,7 @@ final class PopoverVC: NSViewController {
             label(L10n.requestsLine(t.requests), size: 11, color: .tertiaryLabelColor),
         ], spacing: 6))
 
-        // 输入 / 输出 / 缓存 —— 一行小字
+        // 输入 / 输出 / 缓存 + 缓存命中率
         stack.addArrangedSubview(spacer(8))
         stack.addArrangedSubview(row([
             label(L10n.s("in"), size: 11, color: .tertiaryLabelColor),
@@ -792,6 +1317,15 @@ final class PopoverVC: NSViewController {
             label(Fmt.tokens(t.output), size: 11, color: .secondaryLabelColor, mono: true),
             label(L10n.s("cache"), size: 11, color: .tertiaryLabelColor),
             label(Fmt.tokens(t.cacheRead + t.cacheWrite), size: 11, color: .secondaryLabelColor, mono: true),
+        ], spacing: 5))
+        let hitRate = t.cacheHitRate ?? {
+            let denom = t.input + t.cacheRead + t.cacheWrite
+            return denom > 0 ? Double(t.cacheRead) / Double(denom) : nil
+        }()
+        stack.addArrangedSubview(spacer(4))
+        stack.addArrangedSubview(row([
+            label(L10n.s("cache_hit"), size: 11, color: .tertiaryLabelColor),
+            label(Fmt.percent(hitRate), size: 11, color: .secondaryLabelColor, mono: true),
         ], spacing: 5))
 
         stack.addArrangedSubview(spacer(14))
@@ -802,10 +1336,24 @@ final class PopoverVC: NSViewController {
         stack.addArrangedSubview(label(L10n.s("sources"), size: 11, weight: .medium, color: .secondaryLabelColor))
         stack.addArrangedSubview(spacer(8))
 
+        let activeSource = selectedSource.flatMap { sel in r.sources.first(where: { $0.name == sel }) }
+        if selectedSource != nil && activeSource == nil { selectedSource = nil }
+
         let maxTotal = Double(r.sources.map(\.total).max() ?? 1)
         for src in r.sources {
             let frac = maxTotal > 0 ? Double(src.total) / maxTotal : 0
-            stack.addArrangedSubview(row([
+            let box = ClickableSourceView()
+            box.translatesAutoresizingMaskIntoConstraints = false
+            box.wantsLayer = true
+            box.alphaValue = (activeSource == nil || activeSource?.name == src.name) ? 1.0 : 0.35
+            box.onTap = { [weak self] in self?.toggleSource(src.name) }
+
+            let inner = NSStackView()
+            inner.orientation = .vertical
+            inner.alignment = .leading
+            inner.spacing = 0
+            inner.translatesAutoresizingMaskIntoConstraints = false
+            inner.addArrangedSubview(row([
                 label(src.displayName, size: 12.5),
                 label(src.subscription ? L10n.s("sub") : L10n.s("paygo"),
                       size: 10, color: .tertiaryLabelColor),
@@ -813,9 +1361,19 @@ final class PopoverVC: NSViewController {
                 label(Fmt.tokens(src.total), size: 12, color: .secondaryLabelColor, mono: true),
                 label(Fmt.money(src.cost), size: 12, mono: true),
             ], spacing: 6))
-            stack.addArrangedSubview(spacer(5))
-            stack.addArrangedSubview(bar(fraction: frac, color: Palette.source(src.name)))
-            stack.addArrangedSubview(spacer(10))
+            inner.addArrangedSubview(spacer(5))
+            inner.addArrangedSubview(bar(fraction: frac, color: Palette.source(src.name)))
+            inner.addArrangedSubview(spacer(10))
+
+            box.addSubview(inner)
+            NSLayoutConstraint.activate([
+                inner.topAnchor.constraint(equalTo: box.topAnchor),
+                inner.leadingAnchor.constraint(equalTo: box.leadingAnchor),
+                inner.trailingAnchor.constraint(equalTo: box.trailingAnchor),
+                inner.bottomAnchor.constraint(equalTo: box.bottomAnchor),
+            ])
+            stack.addArrangedSubview(box)
+            box.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         }
 
         stack.addArrangedSubview(hairline())
@@ -824,7 +1382,8 @@ final class PopoverVC: NSViewController {
         // 模型
         stack.addArrangedSubview(label(L10n.s("models"), size: 11, weight: .medium, color: .secondaryLabelColor))
         stack.addArrangedSubview(spacer(8))
-        for m in r.models.prefix(8) {
+        let displayModels = activeSource?.models ?? r.models
+        for m in displayModels.prefix(8) {
             stack.addArrangedSubview(row([
                 label(m.label, size: 12.5),
                 label(m.vendor ?? "", size: 10, color: .tertiaryLabelColor),
@@ -908,6 +1467,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         bar = StatusBar()
         // 每次启动后台做一次 ETag 条件检查（未变返回 304），常驻期间每 12 小时再查。
         DataStore.shared.refreshPricingInBackground(force: true)
+    }
+
+    func applicationWillTerminate(_ n: Notification) {
+        bar?.shutdown()
     }
 
     func applicationSupportsSecureRestorableState(_ a: NSApplication) -> Bool { true }

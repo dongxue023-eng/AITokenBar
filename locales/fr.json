@@ -13,6 +13,7 @@
   "in": "Entrée",
   "out": "Sortie",
   "cache": "Cache",
+  "cache_hit": "Taux de cache",
   "sources": "Sources",
   "sub": "Abo",
   "paygo": "Usage",
@@ -30,10 +31,14 @@
   "no_data": "Aucune donnée",
   "no_range": "Aucune donnée",
   "menu_refresh": "Actualiser",
+  "menu_export_csv": "Exporter en CSV…",
   "menu_login": "Lancer à l'ouverture",
   "menu_quit": "Quitter AITokenBar",
+  "export_csv_title": "Exporter l'utilisation en CSV",
+  "export_csv_failed": "Échec de l'export CSV",
   "err_no_node": "Node.js introuvable",
   "err_missing": "Manquant : {s}",
   "err_launch": "Échec du lancement de node",
-  "err_exit": "Code {c}"
+  "err_exit": "Code {c}",
+  "speed_tooltip": "Débit de sortie : {rate} · {src} · {n} tok / 12s"
 }
