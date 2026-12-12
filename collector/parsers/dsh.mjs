@@ -6,7 +6,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { HOME, walk, readMultiFrameZstd, toInt, row } from '../lib.mjs';
+import { HOME, walk, readMultiFrameZstd, isDir, toInt, row } from '../lib.mjs';
 
 export const meta = {
   id: 'dsh',
@@ -29,6 +29,9 @@ export function create(env = process.env) {
       } catch {
         return false;
       }
+    },
+    watchPaths() {
+      return isDir(base) ? [base] : [];
     },
     scan() {
       const files = walk(base, (p) => p.endsWith('.jsonl.zstd') || p.endsWith('.jsonl.zst'));

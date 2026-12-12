@@ -7,9 +7,12 @@ import UniformTypeIdentifiers
 final class StatusBar {
     let item: NSStatusItem
     private var popover: NSPopover?
-    private var timer: Timer?
     private let contentView = StatusBarContentView()
-    private let speedMonitor = LiveSpeedMonitor()
+    private let speedSession = SpeedSession()
+    private let watcher = FSEventWatcher()
+    private let summaryScheduler = SummaryScheduler()
+    private let power = SleepWakeObserver()
+    private var watchRoots: [String] = []
 
     /// 当前选中的时间范围，面板与状态栏共用。
     var currentRange = "today" {
@@ -38,25 +41,68 @@ final class StatusBar {
             item.length = contentView.preferredWidth()
         }
 
-        speedMonitor.onUpdate = { [weak self] snap in
+        speedSession.onSnapshot = { [weak self] snap in
             self?.handleLiveSpeed(snap)
         }
-        speedMonitor.start()
+        speedSession.onActivity = { [weak self] in
+            self?.summaryScheduler.noteActivity()
+        }
+        speedSession.onFallback = { [weak self] in
+            self?.reloadWatchRoots(forceRestart: false)
+        }
+        speedSession.start()
+        watcher.onPaths = { [weak self] paths in
+            self?.speedSession.handle(paths: paths)
+        }
+        watcher.onNeedsRescan = { [weak self] in
+            guard let self = self else { return }
+            // 根目录被移动/删除或内核丢了事件：重建流并补扫
+            self.reloadWatchRoots(forceRestart: true)
+            self.speedSession.rescan()
+        }
+        power.onSleep = { [weak self] in
+            self?.watcher.stop()
+            self?.speedSession.stop()
+        }
+        power.onWake = { [weak self] in
+            guard let self = self else { return }
+            self.speedSession.start()
+            self.reloadWatchRoots(forceRestart: true)
+            self.speedSession.rescan()
+        }
+        reloadWatchRoots(forceRestart: true)
 
         DataStore.shared.onChange = { [weak self] in self?.render() }
         DataStore.shared.loadCached()
         render()
         DataStore.shared.refresh()
-        timer = Timer.scheduledTimer(withTimeInterval: 90, repeats: true) { _ in
+        // 汇总刷新由文件活动驱动：活跃时最多每 5 分钟一次，活动结束后 30 秒收尾。
+        summaryScheduler.onRefresh = {
             DataStore.shared.refresh()
             DataStore.shared.refreshPricingIfDue()
         }
     }
 
     func shutdown() {
-        timer?.invalidate()
-        timer = nil
-        speedMonitor.stop()
+        power.stop()
+        summaryScheduler.stop()
+        speedSession.stop()
+        watcher.stop()
+    }
+
+    /// 重新读取监听根目录。根目录集合变化或强制重建时才重启 FSEvents 流。
+    private func reloadWatchRoots(forceRestart: Bool) {
+        DataStore.shared.loadWatchRoots { [weak self] paths in
+            guard let self = self else { return }
+            let changed = Set(paths) != Set(self.watchRoots)
+            guard changed || forceRestart else { return }
+            self.watchRoots = paths
+            if paths.isEmpty {
+                self.watcher.stop()
+            } else {
+                self.watcher.start(paths: paths)
+            }
+        }
     }
 
     private func handleLiveSpeed(_ snap: LiveSpeedSnapshot) {

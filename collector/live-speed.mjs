@@ -3,6 +3,8 @@
 // 隐私边界：仅读取 token 数量、时间戳与来源标签，不读取任何对话内容。
 // 与 90 秒全量采集（collect.mjs / report.mjs）完全解耦，互不干扰。
 
+import fs from 'node:fs';
+import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { setWalkMinMtime, toInt } from './lib.mjs';
 import { createParsers } from './parsers/index.mjs';
@@ -132,8 +134,194 @@ function collectRecentRows(activeParsers, nowMs) {
   return allRows;
 }
 
+let pollTimer = null;
+let watchdogTimer = null;
+
+function shutdown() {
+  if (pollTimer) clearInterval(pollTimer);
+  if (watchdogTimer) clearInterval(watchdogTimer);
+  pollTimer = null;
+  watchdogTimer = null;
+  process.exit(0);
+}
+
+function underAny(file, roots) {
+  return roots.some((r) => file === r || file.startsWith(r + path.sep));
+}
+
+/** 只有这些扩展名可能是用量数据；.lock / .tmp / .log 等高频写入直接忽略。 */
+const DATA_EXTENSIONS = new Set(['.jsonl', '.json', '.zst', '.zstd', '.db', '.db-wal']);
+
+function isDataPath(file) {
+  return DATA_EXTENSIONS.has(path.extname(file).toLowerCase());
+}
+
+/**
+ * 把事件路径还原成 walk() 会产生的形式。
+ * FSEvents 回报 realpath，walk 用的是配置里的原始根目录；两者拼出的去重键不同，
+ * 不归一化会让同一行在基线扫描和增量扫描里各算一次。
+ */
+export function normalizeToRoot(file, pairs) {
+  for (const { variant, original } of pairs) {
+    if (file === variant) return original;
+    if (file.startsWith(variant + path.sep)) return original + file.slice(variant.length);
+  }
+  return file;
+}
+
+/** 根目录同时保留原路径与 realpath：FSEvents 回报的是真实路径。 */
+function resolveRootPairs(paths) {
+  const pairs = [];
+  const seen = new Set();
+  for (const original of Array.isArray(paths) ? paths : []) {
+    if (typeof original !== 'string' || !original || seen.has(original)) continue;
+    seen.add(original);
+    pairs.push({ variant: original, original });
+    try {
+      const real = fs.realpathSync(original);
+      if (real !== original && !seen.has(real)) {
+        seen.add(real);
+        pairs.push({ variant: real, original });
+      }
+    } catch {
+      /* 目录暂时不存在时只用原路径 */
+    }
+  }
+  return pairs;
+}
+
+/**
+ * 事件驱动模式：不再轮询，由 App 把 FSEvents 的变更路径从 stdin 喂进来。
+ * 协议（NDJSON）：
+ *   {"paths":["/abs/a.jsonl", ...]}  只处理这些路径
+ *   {"rescan":true}                   重新 detect 并对全部来源做一次完整扫描（自愈用）
+ * 有 scanFiles() 的来源只读新增行；其余来源退回到带 mtime 过滤的 scan()（实测均 ≤10ms）。
+ */
+function streamMain() {
+  const parsers = createParsers();
+  const labelMap = new Map(parsers.map((p) => [p.id, p.label]));
+  let activeParsers = [];
+  let watchRoots = new Map();
+
+  const refreshDetected = () => {
+    activeParsers = parsers.filter((p) => {
+      try {
+        return p.detect();
+      } catch {
+        return false;
+      }
+    });
+    watchRoots = new Map();
+    for (const p of activeParsers) {
+      let paths = [];
+      try {
+        paths = typeof p.watchPaths === 'function' ? p.watchPaths() : [];
+      } catch {
+        paths = [];
+      }
+      watchRoots.set(p.id, resolveRootPairs(paths));
+    }
+  };
+
+  const tracker = new SpeedTracker();
+  let lastKey = '';
+  const emitIfChanged = (snap) => {
+    const key = `${snap.tokPerSec}|${snap.active}|${snap.windowTokens}|${snap.source || ''}`;
+    if (key === lastKey) return;
+    lastKey = key;
+    process.stdout.write(JSON.stringify(snap) + '\n');
+  };
+
+  const handle = (cmd) => {
+    if (!cmd || typeof cmd !== 'object') return;
+    const now = Date.now();
+    const rows = [];
+
+    if (cmd.rescan === true) {
+      refreshDetected();
+      for (const r of collectRecentRows(activeParsers, now)) rows.push(r);
+    } else if (Array.isArray(cmd.paths)) {
+      for (const p of activeParsers) {
+        const pairs = watchRoots.get(p.id) || [];
+        const originals = pairs.map((x) => x.original);
+        const mine = [];
+        for (const f of cmd.paths) {
+          if (typeof f !== 'string' || !isDataPath(f)) continue;
+          const normalized = normalizeToRoot(f, pairs);
+          if (underAny(normalized, originals)) mine.push(normalized);
+        }
+        if (mine.length === 0) continue;
+
+        let got = [];
+        if (typeof p.scanFiles === 'function') {
+          try {
+            got = p.scanFiles(mine);
+          } catch {
+            got = [];
+          }
+        } else {
+          setWalkMinMtime(now - DEFAULT_MTIME_LOOKBACK_MS);
+          try {
+            got = p.scan();
+          } catch {
+            got = [];
+          } finally {
+            setWalkMinMtime(0);
+          }
+        }
+        if (Array.isArray(got)) for (const r of got) rows.push(r);
+      }
+    } else {
+      return;
+    }
+
+    emitIfChanged(tracker.ingest(rows, now, labelMap));
+  };
+
+  refreshDetected();
+  const t0 = Date.now();
+  emitIfChanged(tracker.ingest(collectRecentRows(activeParsers, t0), t0, labelMap));
+
+  let buf = '';
+  process.stdin.setEncoding('utf8');
+  process.stdin.on('data', (chunk) => {
+    buf += chunk;
+    let i;
+    while ((i = buf.indexOf('\n')) !== -1) {
+      const line = buf.slice(0, i).trim();
+      buf = buf.slice(i + 1);
+      if (!line) continue;
+      let cmd;
+      try {
+        cmd = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      handle(cmd);
+    }
+  });
+  process.stdin.on('end', shutdown);
+  process.stdout.on('error', shutdown);
+  process.on('SIGTERM', shutdown);
+  process.on('SIGINT', shutdown);
+
+  // 父进程看门狗：App 被强杀时子进程会变成孤儿并永久驻留，ppid 变 1 就自杀。
+  // 用 --parent-pid 传参而不是环境变量：App 侧不需要覆盖子进程环境。
+  const pidArg = process.argv.indexOf('--parent-pid');
+  const parentPid = pidArg === -1 ? NaN : Number(process.argv[pidArg + 1]);
+  if (Number.isInteger(parentPid) && parentPid > 1) {
+    watchdogTimer = setInterval(() => {
+      if (process.ppid !== parentPid) shutdown();
+    }, 1000);
+  }
+}
+
 function main() {
   const once = process.argv.includes('--once');
+  if (process.argv.includes('--stream')) {
+    streamMain();
+    return;
+  }
   const parsers = createParsers();
   const labelMap = new Map(parsers.map((p) => [p.id, p.label]));
   let activeParsers = [];
@@ -170,7 +358,7 @@ function main() {
 
   emitIfChanged(initialSnap);
 
-  const timer = setInterval(() => {
+  pollTimer = setInterval(() => {
     ticks++;
     if (ticks % 40 === 0) refreshDetected(); // 每约 60 秒重新 detect 一次，兼容新安装工具
     const now = Date.now();
@@ -179,10 +367,6 @@ function main() {
     emitIfChanged(snap);
   }, DEFAULT_POLL_MS);
 
-  const shutdown = () => {
-    clearInterval(timer);
-    process.exit(0);
-  };
   process.on('SIGTERM', shutdown);
   process.on('SIGINT', shutdown);
 }

@@ -46,8 +46,8 @@ import { create as droid } from '../parsers/droid.mjs';
 import { createParsers, UNSUPPORTED } from '../parsers/index.mjs';
 import { summarizeRows, buildCsvRows, formatCsv } from '../report.mjs';
 import { costOf } from '../pricing.mjs';
-import { setWalkMinMtime, walk } from '../lib.mjs';
-import { SpeedTracker } from '../live-speed.mjs';
+import { setWalkMinMtime, walk, readJsonLinesIncremental } from '../lib.mjs';
+import { SpeedTracker, normalizeToRoot } from '../live-speed.mjs';
 
 function tmp() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'aitokenbar-test-'));
@@ -87,6 +87,115 @@ test('antigravity: 只取 source=MODEL 的行，cache_read 与 input 分开', ()
   assert.equal(rows[0].cacheRead, 900);
   assert.equal(rows[0].cacheWrite, 0);
   assert.equal(p.inputIncludesCache, false);
+});
+
+test('antigravity: scanFiles 只读新增行，忽略根目录外与非 transcript 路径', () => {
+  const root = tmp();
+  const f = path.join(root, 'antigravity', 'brain', 'u1', '.system_generated', 'logs', 'transcript.jsonl');
+  writeLines(f, [
+    { source: 'MODEL', created_at: '2026-12-01T10:00:00Z', model: 'g', input_tokens: 1, output_tokens: 10, step_index: 1 },
+  ]);
+  const p = antigravity({ GEMINI_DIR: root });
+
+  // 首次：整份
+  let rows = p.scanFiles([f]);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].output, 10);
+
+  // 无新增
+  assert.equal(p.scanFiles([f]).length, 0);
+
+  // 追加一行
+  fs.appendFileSync(f, JSON.stringify({ source: 'MODEL', created_at: '2026-12-01T10:00:05Z', model: 'g', input_tokens: 1, output_tokens: 20, step_index: 2 }) + '\n');
+  rows = p.scanFiles([f]);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].output, 20);
+  assert.equal(rows[0].dedup, `ag:${f}:2`);
+
+  // 末尾半行：不产生行，偏移不动
+  fs.appendFileSync(f, '{"source":"MODEL","created_at":"2026-12-01T10:00:09Z","model":"g","input_tokens":1,"output_tokens":30,"step_index":3');
+  assert.equal(p.scanFiles([f]).length, 0);
+  fs.appendFileSync(f, '}\n');
+  rows = p.scanFiles([f]);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].output, 30);
+
+  // 忽略根目录外的路径
+  const outside = path.join(tmp(), 'transcript.jsonl');
+  writeLines(outside, [{ source: 'MODEL', created_at: '2026-12-01T10:00:00Z', model: 'g', input_tokens: 1, output_tokens: 99, step_index: 1 }]);
+  assert.equal(p.scanFiles([outside]).length, 0);
+
+  // 忽略非 transcript.jsonl
+  const other = path.join(root, 'antigravity', 'brain', 'u1', '.system_generated', 'logs', 'other.jsonl');
+  writeLines(other, [{ source: 'MODEL', created_at: '2026-12-01T10:00:00Z', model: 'g', input_tokens: 1, output_tokens: 99, step_index: 1 }]);
+  assert.equal(p.scanFiles([other]).length, 0);
+
+  // 截断重写：偏移归零，整份重读
+  writeLines(f, [{ source: 'MODEL', created_at: '2026-12-01T11:00:00Z', model: 'g', input_tokens: 1, output_tokens: 7, step_index: 9 }]);
+  rows = p.scanFiles([f]);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].output, 7);
+
+  // scan() 不受偏移影响，仍读全量
+  assert.equal(p.scan().length, 1);
+});
+
+test('lib: readJsonLinesIncremental 只返回新增完整行，截断与 mtime 倒退时归零', () => {
+  const dir = tmp();
+  const f = path.join(dir, 'a.jsonl');
+  fs.writeFileSync(f, '{"n":1}\n');
+  const state = {};
+
+  assert.deepEqual(readJsonLinesIncremental(f, state).map((o) => o.n), [1]);
+  assert.deepEqual(readJsonLinesIncremental(f, state), []);
+
+  // 第二行是半行：只返回第一行
+  fs.appendFileSync(f, '{"n":2}\n{"n":3');
+  assert.deepEqual(readJsonLinesIncremental(f, state).map((o) => o.n), [2]);
+  fs.appendFileSync(f, '}\n');
+  assert.deepEqual(readJsonLinesIncremental(f, state).map((o) => o.n), [3]);
+
+  // 文件被截断
+  fs.writeFileSync(f, '{"n":9}\n');
+  assert.deepEqual(readJsonLinesIncremental(f, state).map((o) => o.n), [9]);
+
+  // mtime 倒退：同路径被旧内容覆盖
+  const past = new Date(Date.now() - 60_000);
+  fs.writeFileSync(f, '{"n":10}\n');
+  fs.utimesSync(f, past, past);
+  assert.deepEqual(readJsonLinesIncremental(f, state).map((o) => o.n), [10]);
+
+  // 不存在的文件
+  assert.deepEqual(readJsonLinesIncremental(path.join(dir, 'missing.jsonl'), {}), []);
+});
+
+test('live-speed: normalizeToRoot 把 realpath 事件路径还原成 walk 形式', () => {
+  const dir = tmp();
+  const real = fs.realpathSync(dir);
+  const pairs = [
+    { variant: dir, original: dir },
+    { variant: real, original: dir },
+  ];
+  // FSEvents 回报 realpath，必须还原成 walk 用的原始根目录形式
+  assert.equal(
+    normalizeToRoot(path.join(real, 'a', 'transcript.jsonl'), pairs),
+    path.join(dir, 'a', 'transcript.jsonl'),
+  );
+  // 已经是原始形式或不在根目录下：原样返回
+  assert.equal(normalizeToRoot(path.join(dir, 'b.jsonl'), pairs), path.join(dir, 'b.jsonl'));
+  assert.equal(normalizeToRoot('/elsewhere/c.jsonl', pairs), '/elsewhere/c.jsonl');
+});
+
+test('antigravity: scan 与 scanFiles 对同一文件给出相同去重键', () => {
+  const root = tmp();
+  const f = path.join(root, 'antigravity', 'brain', 'u1', '.system_generated', 'logs', 'transcript.jsonl');
+  writeLines(f, [
+    { source: 'MODEL', created_at: '2026-12-01T10:00:00Z', model: 'g', input_tokens: 1, output_tokens: 10, step_index: 1 },
+    { source: 'MODEL', created_at: '2026-12-01T10:00:05Z', model: 'g', input_tokens: 1, output_tokens: 20, step_index: 2 },
+  ]);
+  const p = antigravity({ GEMINI_DIR: root });
+  // 两条路径必须产出同一套 dedup，否则基线扫描与增量扫描会把同一行算两次
+  assert.deepEqual(p.scan().map((r) => r.dedup), p.scanFiles([f]).map((r) => r.dedup));
 });
 
 // ---------- DSH ----------

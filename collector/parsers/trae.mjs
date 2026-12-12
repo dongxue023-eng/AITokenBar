@@ -223,6 +223,14 @@ export function create(env = process.env) {
         return false;
       }
     },
+    watchPaths: () => {
+      const dir = path.dirname(dbFile());
+      try {
+        return fs.statSync(dir).isDirectory() ? [dir] : [];
+      } catch {
+        return [];
+      }
+    },
     scan: readRows,
   };
 }

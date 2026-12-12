@@ -20,7 +20,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { HOME, walk, readJsonLines, parseTs, toInt, pickNum, pickStr, row } from '../lib.mjs';
+import { HOME, walk, readJsonLines, isDir, parseTs, toInt, pickNum, pickStr, row } from '../lib.mjs';
 
 /** 国际版与国内版各注册一个 parser，id 与目录都不同。 */
 export const EDITIONS = ['intl', 'cn'];
@@ -98,6 +98,12 @@ export function create(env = process.env, edition = 'intl') {
   return {
     ...meta,
     detect: () => roots().length > 0,
+    // 只监听真正会被 scan() 读的两棵子树：projects/ 与 logs/sessions/。
+    // 整个 <root> 下还有 cache/、plugins/、logs/*.log 等高频写入，与用量无关。
+    watchPaths: () =>
+      roots()
+        .flatMap((root) => [path.join(root, 'projects'), path.join(root, 'logs', 'sessions')])
+        .filter(isDir),
     scan() {
       const rows = [];
 

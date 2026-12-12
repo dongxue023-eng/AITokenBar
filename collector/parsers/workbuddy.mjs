@@ -7,7 +7,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { HOME, walk, readJsonLines, toInt, row } from '../lib.mjs';
+import { HOME, walk, readJsonLines, isDir, toInt, row } from '../lib.mjs';
 
 export const meta = {
   id: 'workbuddy',
@@ -30,6 +30,9 @@ export function create(env = process.env) {
       } catch {
         return false;
       }
+    },
+    watchPaths() {
+      return isDir(base) ? [base] : [];
     },
     scan() {
       const files = walk(base, (p) => p.endsWith('.jsonl'));

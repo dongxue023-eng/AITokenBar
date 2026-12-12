@@ -126,6 +126,68 @@ export function readJsonLines(filePath) {
   return out;
 }
 
+/**
+ * 增量读取 JSONL：只返回上次偏移之后新增的完整行。
+ * state 由调用方按文件保存（{ offset, size, mtimeMs }），会被就地更新。
+ * 文件被截断或 mtime 倒退时自动归零整份重读；末尾不完整的半行留给下一次读取。
+ */
+export function readJsonLinesIncremental(filePath, state) {
+  let st;
+  try {
+    st = fs.statSync(filePath);
+  } catch {
+    return [];
+  }
+  if (!st.isFile() || st.size > MAX_FILE_BYTES) return [];
+
+  let offset = Number.isFinite(state.offset) ? state.offset : 0;
+  if (offset > st.size || (Number.isFinite(state.mtimeMs) && st.mtimeMs < state.mtimeMs)) {
+    offset = 0;
+  }
+  state.size = st.size;
+  state.mtimeMs = st.mtimeMs;
+
+  if (offset === st.size) {
+    state.offset = offset;
+    return [];
+  }
+
+  let buf;
+  try {
+    const fd = fs.openSync(filePath, 'r');
+    try {
+      const len = st.size - offset;
+      buf = Buffer.alloc(len);
+      const read = fs.readSync(fd, buf, 0, len, offset);
+      buf = buf.subarray(0, read);
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return [];
+  }
+
+  const lastNewline = buf.lastIndexOf(0x0a);
+  if (lastNewline === -1) {
+    state.offset = offset; // 还没有完整行，偏移不动
+    return [];
+  }
+
+  const consumed = lastNewline + 1;
+  state.offset = offset + consumed;
+
+  const out = [];
+  for (const line of buf.subarray(0, consumed).toString('utf8').split('\n')) {
+    if (!line.trim()) continue;
+    try {
+      out.push(JSON.parse(line));
+    } catch {
+      /* 跳过损坏行 */
+    }
+  }
+  return out;
+}
+
 /** 读整个 JSON 文件。失败返回 null。 */
 export function readJson(filePath) {
   try {

@@ -175,6 +175,38 @@ final class DataStore {
         }
     }
 
+    /// 读取已安装来源的监听根目录（watch-roots.mjs），供 FSEvents 建流。失败返回空数组。
+    func loadWatchRoots(_ done: @escaping ([String]) -> Void) {
+        queue.async { [weak self] in
+            guard let self = self else { return }
+            var paths: [String] = []
+            if let node = self.findNode() {
+                let script = self.collectorDir.appendingPathComponent("watch-roots.mjs").path
+                if FileManager.default.fileExists(atPath: script) {
+                    let p = Process()
+                    p.executableURL = URL(fileURLWithPath: node)
+                    p.arguments = ["--no-warnings", script]
+                    let outPipe = Pipe()
+                    p.standardOutput = outPipe
+                    p.standardError = FileHandle.nullDevice
+                    do {
+                        try p.run()
+                        let data = outPipe.fileHandleForReading.readDataToEndOfFile()
+                        p.waitUntilExit()
+                        if p.terminationStatus == 0,
+                           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                           let list = obj["paths"] as? [String] {
+                            paths = list.filter { !$0.isEmpty }
+                        }
+                    } catch {
+                        /* 拿不到根目录就没有事件源，由调用方兜底 */
+                    }
+                }
+            }
+            DispatchQueue.main.async { done(paths) }
+        }
+    }
+
     func exportCsv(_ done: @escaping (Result<Data, Error>) -> Void) {
         queue.async { [weak self] in
             guard let self = self else { return }
