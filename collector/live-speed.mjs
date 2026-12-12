@@ -1,7 +1,9 @@
 #!/usr/bin/env node
-// AITokenBar 实时输出速率探测器 —— 轻量增量扫描近期活跃日志，输出 NDJSON 速率流。
+// AITokenBar 实时输出速率探测器 —— 输出 NDJSON 速率流。
+// App 以 --stream 启动：变更路径由 FSEvents 从 stdin 喂进来，只读新增内容，不轮询、不遍历目录。
+// 不带参数时退回 1.5 秒轮询（仅供手动调试）；--once 输出一次快照后退出。
+// 汇总数据由 collect.mjs / report.mjs 负责，触发时机由 App 的活动信号决定，与本脚本解耦。
 // 隐私边界：仅读取 token 数量、时间戳与来源标签，不读取任何对话内容。
-// 与 90 秒全量采集（collect.mjs / report.mjs）完全解耦，互不干扰。
 
 import fs from 'node:fs';
 import path from 'node:path';
