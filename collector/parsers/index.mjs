@@ -26,7 +26,8 @@ import { create as codebuddy } from './codebuddy.mjs';
 import { create as qwenCode } from './qwen-code.mjs';
 import { create as amp } from './amp.mjs';
 import { create as grok } from './grok.mjs';
-import { create as qoderCli } from './qoder-cli.mjs';
+import { create as qoderCli, EDITIONS as QODER_EDITIONS } from './qoder-cli.mjs';
+import { create as trae } from './trae.mjs';
 import { create as goose } from './goose.mjs';
 import { create as zed } from './zed.mjs';
 import { create as droid } from './droid.mjs';
@@ -52,7 +53,8 @@ const FACTORIES = [
   qwenCode,
   amp,
   grok,
-  qoderCli,
+  ...QODER_EDITIONS.map((edition) => (env) => qoderCli(env, edition)),
+  trae,
   goose,
   zed,
   droid,
@@ -62,12 +64,10 @@ const FACTORIES = [
 
 /** 明确不支持的 Agent 与原因（写进 README / summary.json，供开源用户参考）。 */
 export const UNSUPPORTED = [
-  { id: 'trae', label: 'Trae', reason: '用量库是 SQLCipher 加密，需逆向密钥，不做' },
   { id: 'cursor', label: 'Cursor', reason: '本地库无逐请求完整 token 明细，第三方估算与官方仪表盘可差两个数量级' },
   { id: 'windsurf', label: 'Windsurf', reason: '无公开 schema，只能启发式解析，不可靠' },
   { id: 'aider', label: 'Aider', reason: '只写 Markdown 聊天记录，不含 token 字段' },
   { id: 'kiro', label: 'Kiro / Amazon Q', reason: '用量在 AWS 服务端计量，本地只有上下文百分比可估算，不做估算' },
-  { id: 'qoder-ide', label: 'Qoder IDE', reason: '只记 credits，无法换算 token（Qoder CLI 已支持）' },
   { id: 'copilot-ide', label: 'Copilot IDE', reason: '只有配额计数，本地无逐请求 token（Copilot CLI 已支持）' },
   { id: 'iflow', label: 'iFlow CLI', reason: '会话在 ~/.iflow/projects，但用量字段名未获实测确认，暂不猜' },
   {

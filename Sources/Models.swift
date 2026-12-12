@@ -168,14 +168,19 @@ enum Palette {
     }
 
     private static let known: [String: NSColor] = [
-        "antigravity": NSColor(calibratedRed: 0.165, green: 0.639, blue: 0.722, alpha: 1), // 青 #2AA3B8
-        "workbuddy":   NSColor(calibratedRed: 0.545, green: 0.498, blue: 0.910, alpha: 1), // 紫 #8B7FE8
-        "dsh":         NSColor(calibratedRed: 0.910, green: 0.514, blue: 0.420, alpha: 1), // 珊瑚 #E8836B
+        // 取各家 App 图标的主色
+        "antigravity": NSColor(calibratedRed: 0.275, green: 0.627, blue: 0.792, alpha: 1), // 青蓝 #46A0CA
+        "workbuddy":   NSColor(calibratedRed: 0.114, green: 0.749, blue: 0.255, alpha: 1), // 绿 #1DBF41
+        "dsh":         NSColor(calibratedRed: 0.302, green: 0.420, blue: 0.996, alpha: 1), // 蓝 #4D6BFE
+        "claude-code": NSColor(calibratedRed: 0.851, green: 0.467, blue: 0.341, alpha: 1), // 陶土橙 #D97757
+        // 图标是纯黑白：跟随系统深浅色
+        "qoder":       NSColor.labelColor,
+        "qoder-cn":    NSColor.labelColor,
+        "trae":        NSColor(calibratedRed: 0.557, green: 0.557, blue: 0.576, alpha: 1), // 中性灰 #8E8E93
         "codebuddy":   NSColor(calibratedRed: 0.357, green: 0.553, blue: 0.937, alpha: 1), // 蓝 #5B8DEF
         "qwen-code":   NSColor(calibratedRed: 0.941, green: 0.569, blue: 0.294, alpha: 1), // 橙 #F0914B
         "amp":         NSColor(calibratedRed: 0.780, green: 0.396, blue: 0.788, alpha: 1), // 洋红 #C765C9
         "grok":        NSColor(calibratedRed: 0.431, green: 0.482, blue: 0.910, alpha: 1), // 靛 #6E7BE8
-        "qoder-cli":   NSColor(calibratedRed: 0.898, green: 0.498, blue: 0.651, alpha: 1), // 粉 #E57FA6
         "goose":       NSColor(calibratedRed: 0.310, green: 0.659, blue: 0.910, alpha: 1), // 天蓝 #4FA8E8
         "zed":         NSColor(calibratedRed: 0.851, green: 0.388, blue: 0.561, alpha: 1), // 玫红 #D9638F
         "droid":       NSColor(calibratedRed: 0.604, green: 0.561, blue: 0.722, alpha: 1), // 灰紫 #9A8FB8

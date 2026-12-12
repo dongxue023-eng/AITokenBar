@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
+import crypto from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 
 import { create as antigravity } from '../parsers/antigravity.mjs';
@@ -34,11 +35,17 @@ import { create as qwenCode } from '../parsers/qwen-code.mjs';
 import { create as amp } from '../parsers/amp.mjs';
 import { create as grok } from '../parsers/grok.mjs';
 import { create as qoderCli } from '../parsers/qoder-cli.mjs';
+import {
+  create as trae,
+  decryptDb as traeDecryptDb,
+  turnsToRows as traeTurnsToRows,
+} from '../parsers/trae.mjs';
 import { create as goose } from '../parsers/goose.mjs';
 import { create as zed } from '../parsers/zed.mjs';
 import { create as droid } from '../parsers/droid.mjs';
 import { createParsers, UNSUPPORTED } from '../parsers/index.mjs';
 import { summarizeRows, buildCsvRows, formatCsv } from '../report.mjs';
+import { costOf } from '../pricing.mjs';
 import { setWalkMinMtime, walk } from '../lib.mjs';
 import { SpeedTracker } from '../live-speed.mjs';
 
@@ -670,10 +677,10 @@ test('grok: 只取 turn_completed，cached 嵌在 input 内，reasoning 不重�
   assert.equal(p.inputIncludesCache, true);
 });
 
-// ---------- Qoder CLI ----------
+// ---------- Qoder ----------
 
-test('qoder-cli: 按 message.id 归并取带 usage 的行，跨源按 request_id 去重', () => {
-  const root = tmp();
+test('qoder: 按 message.id 归并取带 usage 的行，跨源按 request_id 去重', () => {
+  const root = path.join(tmp(), '.qoder');
   writeLines(path.join(root, 'projects', '-Users-me-proj', 's1.jsonl'), [
     { type: 'user', timestamp: '2026-12-01T10:00:00Z', businessModelKey: 'claude-opus-5-5' },
     { type: 'assistant', timestamp: '2026-12-01T10:00:01Z', message: { id: 'msg_1', model: 'auto' } },
@@ -685,8 +692,9 @@ test('qoder-cli: 按 message.id 归并取带 usage 的行，跨源按 request_id
     { type: 'model.response.completed', timestamp: '2026-12-01T10:00:03Z', request_id: 'r2', model: 'claude-opus-5-5', usage: { input_tokens: 100, output_tokens: 10, cache_read_input_tokens: 50 } },
     { type: 'turn.finished', timestamp: '2026-12-01T10:00:04Z', usage: { input_tokens: 99999, output_tokens: 9999 } },
   ]);
-  const p = qoderCli({ QODER_CONFIG_DIR: root, QODERCN_CONFIG_DIR: path.join(root, 'none') });
+  const p = qoderCli({ QODER_CONFIG_DIR: root }, 'intl');
   assert.equal(p.detect(), true);
+  assert.equal(p.id, 'qoder');
   const rows = p.scan();
   assert.equal(rows.length, 2);
   assert.equal(rows[0].input, 28067);
@@ -696,15 +704,124 @@ test('qoder-cli: 按 message.id 归并取带 usage 的行，跨源按 request_id
   assert.equal(p.inputIncludesCache, true);
 });
 
-test('qoder-cli: 国际版与国内版分开记账', () => {
-  const intl = tmp();
-  const cn = tmp();
+test('qoder: 国际版与国内版是两个独立来源', () => {
+  const intl = path.join(tmp(), '.qoder');
+  const cn = path.join(tmp(), '.qoder-cn');
   const line = { type: 'assistant', timestamp: '2026-12-01T10:00:00Z', message: { id: 'msg_1', model: 'qoder-coder', usage: { request_id: 'r1', input_tokens: 100, output_tokens: 10, cache_read_input_tokens: 50 } } };
   writeLines(path.join(intl, 'projects', 'p', 's.jsonl'), [line]);
   writeLines(path.join(cn, 'projects', 'p', 's.jsonl'), [line]);
-  const rows = qoderCli({ QODER_CONFIG_DIR: intl, QODERCN_CONFIG_DIR: cn }).scan();
-  assert.equal(rows.length, 2);
-  assert.notEqual(rows[0].dedup, rows[1].dedup);
+  const intlRows = qoderCli({ QODER_CONFIG_DIR: intl }, 'intl').scan();
+  const cnRows = qoderCli({ QODERCN_CONFIG_DIR: cn }, 'cn').scan();
+  assert.equal(intlRows.length, 1);
+  assert.equal(cnRows.length, 1);
+  assert.equal(intlRows[0].source, 'qoder');
+  assert.equal(cnRows[0].source, 'qoder-cn');
+  assert.notEqual(intlRows[0].dedup, cnRows[0].dedup);
+});
+
+test('qoder: 桌面端 token 恒为 0 时按 ratio × 窗口结算成 token，模型名取 hook 事件', () => {
+  const root = path.join(tmp(), '.qoder-cn');
+  writeLines(path.join(root, 'projects', 'p', 's.jsonl'), [
+    { type: 'runtime-config', sessionId: 'sess1', contextWindow: 1000000, model: 'mmodel_latest' },
+    { type: 'assistant', sessionId: 'sess1', timestamp: '2026-12-01T10:00:00Z', message: { id: 'm1', model: 'mmodel_latest', usage: { request_id: 'r1', input_tokens: 0, output_tokens: 0, credits: 4.5, context_usage_ratio: 0.02 } } },
+    { type: 'assistant', sessionId: 'sess1', timestamp: '2026-12-01T10:00:01Z', message: { id: 'm2', model: 'mmodel_latest', usage: { request_id: 'r2', input_tokens: 0, output_tokens: 0, credits: 0, context_usage_ratio: 0 } } },
+  ]);
+  writeLines(path.join(root, 'logs', 'sessions', 's', 'segments', 'a.jsonl'), [
+    { type: 'hook.started', data: { hook_input: { session_id: 'sess1', model: 'MiniMax-M4' } } },
+  ]);
+  const rows = qoderCli({ QODERCN_CONFIG_DIR: root }, 'cn').scan();
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].input, 20000);
+  assert.equal(rows[0].output, 0);
+  assert.equal(rows[0].model, 'MiniMax-M4');
+});
+
+test('qoder: 窗口缺失时用同模型实测 tokens/credit 换算，换算不了就跳过', () => {
+  const root = path.join(tmp(), '.qoder');
+  writeLines(path.join(root, 'projects', 'p', 's.jsonl'), [
+    { type: 'runtime-config', sessionId: 'sess1', contextWindow: 1000000 },
+    { type: 'assistant', sessionId: 'sess1', timestamp: '2026-12-01T10:00:00Z', message: { id: 'm1', model: 'mmodel_latest', usage: { request_id: 'r1', input_tokens: 0, output_tokens: 0, credits: 4, context_usage_ratio: 0.02 } } },
+    { type: 'assistant', sessionId: 'sess2', timestamp: '2026-12-01T10:00:01Z', message: { id: 'm2', model: 'mmodel_latest', usage: { request_id: 'r2', input_tokens: 0, output_tokens: 0, credits: 2, context_usage_ratio: 0.01 } } },
+    { type: 'assistant', sessionId: 'sess3', timestamp: '2026-12-01T10:00:02Z', message: { id: 'm3', model: 'other-model', usage: { request_id: 'r3', input_tokens: 0, output_tokens: 0, credits: 2, context_usage_ratio: 0.01 } } },
+  ]);
+  const rows = qoderCli({ QODER_CONFIG_DIR: root }, 'intl').scan();
+  // sess1: 0.02 × 1M = 20000；sess2 无窗口 → 2 credits × 5000 tokens/credit = 10000；
+  // sess3 的模型没有实测比例，换算不了 → 不写 0、不猜。
+  assert.deepEqual(rows.map((r) => [r.dedup, r.input]), [
+    ['qd:intl:r1', 20000],
+    ['qd:intl:r2', 10000],
+  ]);
+});
+
+// ---------- Trae ----------
+
+function encryptPages(plain, key) {
+  const PAGE = 4096;
+  const RESERVE = 80;
+  const IV_OFF = PAGE - RESERVE;
+  const HMAC_OFF = PAGE - 64;
+  const salt = crypto.randomBytes(16);
+  const macKey = crypto.pbkdf2Sync(key, Buffer.from(salt.map((b) => b ^ 0x3a)), 2, 32, 'sha512');
+  const out = Buffer.alloc(plain.length);
+  for (let i = 0; i < plain.length / PAGE; i++) {
+    const pageNo = i + 1;
+    const start = pageNo === 1 ? 16 : 0;
+    const data = plain.subarray(i * PAGE + start, i * PAGE + IV_OFF);
+    const iv = crypto.randomBytes(16);
+    const c = crypto.createCipheriv('aes-256-cbc', key, iv);
+    c.setAutoPadding(false);
+    const enc = Buffer.concat([c.update(data), c.final()]);
+    const le = Buffer.alloc(4);
+    le.writeUInt32LE(pageNo);
+    const mac = crypto.createHmac('sha512', macKey).update(enc).update(iv).update(le).digest();
+    if (pageNo === 1) salt.copy(out, i * PAGE);
+    enc.copy(out, i * PAGE + start);
+    iv.copy(out, i * PAGE + IV_OFF);
+    mac.copy(out, i * PAGE + HMAC_OFF);
+  }
+  return out;
+}
+
+test('trae: 逐页解密往返一致，密钥不符时整份放弃', () => {
+  const key = Buffer.from('3605f6691095a993f03d5009c918352ef5be31ae31e8f000212b81ff058da773', 'hex');
+  const plain = crypto.randomBytes(4096 * 3);
+  const enc = encryptPages(plain, key);
+  const dec = traeDecryptDb(enc, null);
+  assert.ok(dec, '密钥正确时应能解出');
+  assert.equal(dec.length, plain.length);
+  // 第 1 页前 16 字节是明文 salt，解密后补回 SQLite 魔数
+  assert.equal(dec.subarray(0, 16).toString('latin1'), 'SQLite format 3\0');
+  assert.ok(dec.subarray(16, 4016).equals(plain.subarray(16, 4016)));
+  assert.ok(dec.subarray(4096, 8192 - 80).equals(plain.subarray(4096, 8192 - 80)));
+  // 换一把密钥：HMAC 校验不过 → 不猜
+  assert.equal(traeDecryptDb(encryptPages(plain, crypto.randomBytes(32)), null), null);
+});
+
+test('trae: token_usage 映射口径与去重键', () => {
+  const rows = traeTurnsToRows([
+    {
+      turn_id: 't1',
+      created_at: 1773410943,
+      context: JSON.stringify({
+        token_usage: { prompt_tokens: 16401, completion_tokens: 582, reasoning_tokens: 74, cache_read_input_tokens: 14845, cache_creation_input_tokens: 0 },
+        persist_user_message_context: { model_info: { model_name: 'minimax-m4__dev', display_model_name: 'MiniMax-M4' } },
+      }),
+    },
+    { turn_id: 't2', created_at: 1773410944, context: JSON.stringify({ token_usage: null }) },
+    { turn_id: 't3', created_at: 1773410945, context: JSON.stringify({ token_usage: { prompt_tokens: 0, completion_tokens: 0 } }) },
+    { turn_id: 't4', created_at: 'bad', context: JSON.stringify({ token_usage: { prompt_tokens: 5 } }) },
+    { turn_id: 't5', created_at: 1773410946, context: '{ not json' },
+  ]);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].source, 'trae');
+  assert.equal(rows[0].model, 'MiniMax-M4');
+  assert.equal(rows[0].input, 16401);
+  assert.equal(rows[0].output, 582);
+  assert.equal(rows[0].cacheRead, 14845);
+  assert.equal(rows[0].reasoning, 74);
+  assert.equal(rows[0].dedup, 'trae:t1');
+  assert.equal(trae({ TRAE_AGENT_DB: path.join(tmp(), 'none.db') }).detect(), false);
+  assert.deepEqual(trae({ TRAE_AGENT_DB: path.join(tmp(), 'none.db') }).scan(), []);
 });
 
 // ---------- Goose ----------
@@ -839,8 +956,9 @@ test('注册表: 全部 parser 在空环境下 scan 不抛异常', () => {
     QWEN_HOME: path.join(empty, 'qwen'),
     AMP_DATA_DIR: path.join(empty, 'amp'),
     GROK_HOME: path.join(empty, 'grok'),
-    QODER_CONFIG_DIR: path.join(empty, 'qoder'),
-    QODERCN_CONFIG_DIR: path.join(empty, 'qoder-cn'),
+    QODER_CONFIG_DIR: path.join(empty, '.qoder'),
+    QODERCN_CONFIG_DIR: path.join(empty, '.qoder-cn'),
+    TRAE_AGENT_DB: path.join(empty, 'trae.db'),
     GOOSE_PATH_ROOT: path.join(empty, 'goose'),
     GOOSE_DB: path.join(empty, 'goose.db'),
     ZED_THREADS_DB: path.join(empty, 'zed.db'),
@@ -1003,4 +1121,47 @@ test('汇总器: buildCsvRows 与 formatCsv 按日/来源/模型汇总并正确�
   assert.equal(lines.length, 3);
   assert.equal(lines[0], 'date,source,source_label,billing_mode,model,requests,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,reasoning_tokens,total_tokens,cost_usd');
   assert.ok(lines[1].includes('"custom,""model"""'));
+});
+
+test('汇总器: cacheStats=false 的来源不进缓存命中率分母，但照常计价', () => {
+  const s = summarizeRows([
+    { source: 'qoder', ts: 1700000000000, day: '2026-12-08', model: 'minimax-m4', input_tokens: 1000, output_tokens: 0, cache_read: 0, cache_write: 0, reasoning: 0 },
+    { source: 'antigravity', ts: 1700000001000, day: '2026-12-08', model: 'gemini-4-hydrogen', input_tokens: 100, output_tokens: 0, cache_read: 900, cache_write: 0, reasoning: 0 },
+  ]);
+  // qoder 的 1000 不进分母 → 命中率只看 antigravity：900 / (100 + 900)
+  assert.equal(s.total.cacheHitRate, 0.9);
+  // 计价照旧：qoder 的输入按未命中缓存计价
+  assert.ok(s.total.cost > 0);
+  assert.equal(s.total.input, 1100);
+});
+
+test('定价: doubao-seed-code 按输入长度分档，整笔请求用同一档单价', () => {
+  const row = (input, output) => ({
+    source: 'trae',
+    ts: 1700000000000,
+    model: 'doubao-seed-code',
+    input_tokens: input,
+    output_tokens: output,
+    cache_read: 0,
+    cache_write: 0,
+    reasoning: 0,
+  });
+  const opts = { inputIncludesCache: true };
+  const near = (a, b) => Math.abs(a - b) < 1e-9;
+
+  // ≤32k：¥1.2 / ¥8
+  assert.ok(near(costOf(row(1000, 1000), opts).cost, (1000 * 0.169 + 1000 * 1.127) / 1e6));
+  // 恰好 32k 仍归第一档
+  assert.ok(near(costOf(row(32000, 0), opts).cost, (32000 * 0.169) / 1e6));
+  // (32k,128k]：¥1.4 / ¥12
+  assert.ok(near(costOf(row(40000, 1000), opts).cost, (40000 * 0.1972 + 1000 * 1.6901) / 1e6));
+  // (128k,256k]：¥2.8 / ¥16
+  assert.ok(near(costOf(row(200000, 1000), opts).cost, (200000 * 0.3944 + 1000 * 2.2535) / 1e6));
+  // input 不含缓存时，档位按完整输入长度（1000 + 200000）判定
+  assert.ok(
+    near(
+      costOf({ ...row(1000, 0), cache_read: 200000 }, { inputIncludesCache: false }).cost,
+      (1000 * 0.3944) / 1e6,
+    ),
+  );
 });

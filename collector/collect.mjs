@@ -63,6 +63,9 @@ function writeRows(db, rows) {
                        cache_read, cache_write, reasoning, dedup)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(dedup) DO UPDATE SET
+      ts            = excluded.ts,
+      day           = excluded.day,
+      model         = excluded.model,
       input_tokens  = excluded.input_tokens,
       output_tokens = excluded.output_tokens,
       cache_read    = excluded.cache_read,

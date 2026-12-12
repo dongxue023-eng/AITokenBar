@@ -99,6 +99,17 @@ export const OFFICIAL_PRICING = {
     cacheWrite: null,
     source: 'https://platform.minimax.io/docs/pricing/overview',
   },
+  // M2.7 已从 MiniMax 现价页下架（现价页只剩 M4 / M3.1-Flash），
+  // 此为下架前的官方挂牌价，与 LiteLLM 里官方转发条目（novita / together_ai）一致。
+  'minimax-m2.7': {
+    vendor: 'MiniMax',
+    label: 'MiniMax M2.7',
+    input: 0.3,
+    output: 1.2,
+    cacheRead: 0.06,
+    cacheWrite: null,
+    source: 'https://platform.minimax.io/docs/pricing/overview',
+  },
 
   // ---- Z.ai / 智谱 GLM（docs.z.ai/guides/overview/pricing）----
   // 缓存写入官方标注为「限时免费」，按 0 计（cacheWrite: null）。
@@ -223,6 +234,25 @@ export const OFFICIAL_PRICING = {
     source: 'https://mimo.mi.com/docs/price',
   },
 
+  // ---- 字节跳动 豆包 Seed-Code（火山方舟 / TRAE 企业版计费文档）----
+  // 官方按输入长度分档（元/百万 tokens），整笔请求统一用该档单价，未公布缓存价：
+  //   ≤32k 1.2 / 8；(32k,128k] 1.4 / 12；(128k,256k] 2.8 / 16。
+  // 美元价按 1 USD ≈ 7.1 CNY 折算。
+  'doubao-seed-code': {
+    vendor: 'ByteDance',
+    label: 'Doubao Seed Code',
+    input: 0.169,
+    output: 1.127,
+    cacheRead: null,
+    cacheWrite: null,
+    tiers: [
+      { maxInput: 32_000, input: 0.169, output: 1.127 },
+      { maxInput: 128_000, input: 0.1972, output: 1.6901 },
+      { maxInput: Infinity, input: 0.3944, output: 2.2535 },
+    ],
+    source: 'https://docs.volcengine.com/docs/86677/2387327',
+  },
+
   // ---- 阶跃星辰 StepFun（platform.stepfun.com/docs/zh/guides/pricing/details）----
   // 官方以人民币计价：输入 ¥7 / 缓存命中 ¥0.70 / 输出 ¥20（每百万 tokens）。
   // 此处按 OpenRouter 同模型美元挂牌价 $1.00 / $0.10 / $2.70 记，避免引入汇率假设。
@@ -248,6 +278,7 @@ export const OFFICIAL_PRICING = {
 
 /** 日志里的内部代号 → 官方定价键。 */
 export const MODEL_ALIASES = {
+  'seed-code': 'doubao-seed-code',
   'deepseek-v4.1-flash': 'deepseek-flash',
   'deepseek-v4-flash': 'deepseek-flash',
   'gemini-4-hydrogen-high': 'gemini-4-hydrogen',
@@ -399,6 +430,14 @@ export function costOf(row, opts = {}) {
   let inP = p.input;
   let outP = p.output;
   let crP = p.cacheRead ?? 0;
+
+  // 按输入长度分档：整笔请求（输入 + 输出）统一用该档单价。档位按请求的完整输入长度判定。
+  if (p.tiers) {
+    const inputTotal = billableInput + cacheRead;
+    const tier = p.tiers.find((t) => inputTotal <= t.maxInput) || p.tiers[p.tiers.length - 1];
+    inP = tier.input;
+    outP = tier.output;
+  }
 
   if (p.timeOfUse) {
     if (isPeak(row.ts)) {

@@ -50,7 +50,7 @@ function emptyBucket() {
 
 function optsFor(source) {
   const p = META.get(source);
-  return p ? { inputIncludesCache: p.inputIncludesCache } : {};
+  return p ? { inputIncludesCache: p.inputIncludesCache, cacheStats: p.cacheStats !== false } : {};
 }
 
 function isSubscription(source) {
@@ -68,7 +68,7 @@ function addRow(b, row) {
   const opts = optsFor(row.source);
   const { cost, priced } = costOf(row, opts);
   b.input += row.input_tokens;
-  b.uncachedInput += uncachedInputOf(row, opts);
+  if (opts.cacheStats !== false) b.uncachedInput += uncachedInputOf(row, opts);
   b.output += row.output_tokens;
   b.cacheRead += row.cache_read;
   b.cacheWrite += row.cache_write;
