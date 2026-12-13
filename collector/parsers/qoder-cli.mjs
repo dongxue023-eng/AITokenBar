@@ -155,11 +155,14 @@ export function create(env = process.env, edition = 'intl') {
             const ts = parseTs(d.timestamp);
             if (!Number.isFinite(ts)) continue;
             const prev = byMessage.get(id);
-            if (prev && prev.__total >= toInt(u.input_tokens) + toInt(u.output_tokens)) continue;
+            const score = toInt(u.input_tokens) + toInt(u.output_tokens);
+            const hasCredit = Number(u.context_usage_ratio) > 0 || Number(u.credits ?? u.original_credits) > 0 ? 1 : 0;
+            if (prev && (prev.__total > score || (prev.__total === score && prev.__hasCredit > hasCredit))) continue;
             const sid = pickStr(d.sessionId);
             const e = entry(pickStr(u.request_id, u.requestId, id), ts, '', u, sid);
             e.model = sessionModel.get(sid) || normModel(msg.model) || lastBusinessModel;
-            e.__total = toInt(u.input_tokens) + toInt(u.output_tokens);
+            e.__total = score;
+            e.__hasCredit = hasCredit;
             byMessage.set(id, e);
           }
           entries.push(...byMessage.values());

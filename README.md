@@ -19,8 +19,8 @@
 
 ## 为什么用 AITokenBar
 
-- **极简原生**：纯 Swift + AppKit，零第三方 Swift 依赖。菜单栏纯文字展示（无胶囊、无边框、无底色），点击展开原生毛玻璃弹窗，不抢注意力。
-- **覆盖 28 个来源**：内置 26 个解析器，展开 **28 个 Agent 来源** —— 其中 **3 个真机验证**、**25 个按公开格式实现**（见下方清单，区分写得明明白白）。未在本机检测到的 Agent 自动隐藏，不给你看空壳。
+- **极简原生**：纯 Swift + AppKit，零第三方 Swift 依赖。菜单栏纯文字展示（无胶囊、无边框、无底色），点击展开原生毛玻璃弹窗，不抢注意力；基于内核 FSEvents 事件驱动探测与刷新，空闲时零常驻子进程、零后台轮询。
+- **覆盖 30 个来源**：内置 27 个解析器，展开 **30 个 Agent 来源** —— 其中 **4 个真机验证**、**26 个按公开格式实现**（见下方清单，区分写得明明白白）。未在本机检测到的 Agent 自动隐藏，不给你看空壳。
 - **零侵入、隐私优先**：不登录你的任何账号、不读登录凭据、不抓包、**不读取任何对话 prompt / 回复 / 代码 / 推理内容**，只读本机磁盘已有日志里的 token 计数、时间戳和模型名。
 - **离线可用**：内置官方 API 挂牌价为唯一真源，`AITOKENBAR_OFFLINE=1` 可完全离线运行。联网时仅在后台对 LiteLLM 公开 JSON 做单次只读 GET（启动时 ETag 条件检查、常驻每 12 小时自动检查），独立队列运行，绝不阻塞采集与 UI。
 - **成本语义严谨**：明确区分「按量计费」与「订阅制等价 API 成本」（订阅制按官方挂牌价折算，不代表实际账单）；未收录定价的模型单独列示警告，绝不静默算作 $0。
@@ -108,17 +108,18 @@ node --test collector/tests/parsers.test.mjs
 
 ---
 
-## 支持的 Agent（28 个来源 / 26 个解析器）
+## 支持的 Agent（30 个来源 / 27 个解析器）
 
-### 真机验证（3 个）
+### 真机验证（4 个）
 
 | Agent | 厂商 | 计费方式 | 说明 |
 | :--- | :--- | :--- | :--- |
 | **Antigravity** | Google | 订阅 | 只计 `MODEL` 行，`cache_read` 与 `input` 分开 |
 | **DSH** | DeepSeek | 按量 | 支持多帧 zstd 逐帧解压，内置分时峰谷定价 |
 | **WorkBuddy** | Tencent | 订阅 | `input` 已含 `cached_tokens`，自动扣除防重复计费 |
+| **Trae** | ByteDance | 订阅 | 使用社区公开密钥逐页校验解密本地 SQLCipher 库（含 WAL），只读 `token_usage` 与模型名，不读正文与加密参数；HMAC 校验不通过时整份跳过 |
 
-### 按公开格式实现（25 个，仅有 fixture 单测，欢迎真机测试反馈）
+### 按公开格式实现（26 个，仅有 fixture 单测，欢迎真机测试反馈）
 
 | Agent | 厂商 | 计费方式 | 数据来源 / 备注 |
 | :--- | :--- | :--- | :--- |
@@ -141,7 +142,8 @@ node --test collector/tests/parsers.test.mjs
 | **Qwen Code** | Alibaba | 订阅 | `usage` 日志优先，回退 `chats` |
 | **Amp** | Sourcegraph | 订阅 | `ledger` 优先并在单次扫描内去重 |
 | **Grok Build** | xAI | 订阅 | 取 `turn_completed`，拆出嵌在 `input` 内的缓存 |
-| **Qoder CLI** | Alibaba | 订阅 | 按 `message.id` 归并，国际版与国内版分开记账 |
+| **Qoder** | Alibaba | 订阅 | 国际版（`~/.qoder`）；CLI 取真实 token，桌面端按 `context_usage_ratio × contextWindow`（缺失时按同模型实测比例）折算，不计入缓存命中率分母 |
+| **Qoder CN** | Alibaba | 订阅 | 国内版（`~/.qoder-cn`）；与国际版分开独立统计，口径同上 |
 | **Goose** | Block | 按量 | 优先 `accumulated` 列，整会话快照按 id 覆盖 |
 | **Zed** | Zed | 订阅 | 解压 `threads.db` 内 zstd blob，以 `cumulative` 为准 |
 | **Droid** | Factory | 订阅 | 读 `.settings.json` 整会话累计并归一化模型名 |
@@ -150,18 +152,16 @@ node --test collector/tests/parsers.test.mjs
 
 ---
 
-## 明确不支持的 Agent（9 个）
+## 明确不支持的 Agent（7 个）
 
 不支持就直说，不做拍脑袋估算：
 
 | Agent | 不支持原因 |
 | :--- | :--- |
-| **Trae** | 用量库使用 SQLCipher 加密，需逆向密钥，不做 |
 | **Cursor** | 本地库无逐请求完整 token 明细，第三方估算与官方仪表盘可差两个数量级 |
 | **Windsurf** | 无公开 schema，只能启发式解析，不可靠 |
 | **Aider** | 只写 Markdown 聊天记录，不含 token 字段 |
 | **Kiro / Amazon Q** | 用量在 AWS 服务端计量，本地只有上下文百分比可估算，不做估算 |
-| **Qoder IDE** | 只记 credits，无法换算 token（Qoder CLI 已支持） |
 | **Copilot IDE** | 只有配额计数，本地无逐请求 token（Copilot CLI 已支持） |
 | **iFlow CLI** | 会话在 `~/.iflow/projects`，但用量字段名未获实测确认，暂不猜 |
 | **CodeGeeX（智谱 IDE 插件）** | 仅在开启 `CODEGEEX_DEV_MODE` 调试时写 `~/.codegeex/logs/`，日志无 token 字段；用量只在智谱控制台 |
@@ -186,7 +186,7 @@ AITokenBar 将**代码/脚本目录**与**运行数据目录**分离，便于重
 
 - **运行数据目录**（固定为 `~/Library/Application Support/AITokenBar/`）：
   - `aitokenbar.db`：SQLite 原始聚合记录（按 `dedup` 幂等去重）
-  - `summary.json`：菜单栏 App 每 90 秒读取/刷新的聚合结果
+  - `summary.json`：由 FSEvents 文件活动事件驱动刷新的聚合结果（活跃时最多每 5 分钟一次，空闲零轮询）
   - `scan-state.json`：最近一次扫描状态与支持的来源清单
   - `pricing-litellm.json`：可选的 LiteLLM 定价缓存（含 `etag` 与 `fetchedAt`）
 - **采集器目录**（按优先级自动探测）：
@@ -208,8 +208,8 @@ AITokenBar 将**代码/脚本目录**与**运行数据目录**分离，便于重
 ## 新增 Parser 贡献指南
 
 1. 在 `collector/parsers/<id>.mjs` 实现并导出 `create(env)`，返回对象需包含：
-   `{ id, label, vendor, subscription, inputIncludesCache, verified, docs, detect(), scan() }`
-   其中 `inputIncludesCache` 务必核对清楚——若日志里的 `input` 已包含缓存读取 token，须设为 `true`（或在 `scan()` 内扣减后设为 `false`），否则成本会虚高数倍。
+   `{ id, label, vendor, subscription, inputIncludesCache, verified, docs, detect(), watchPaths(), scan() }`
+   其中 `inputIncludesCache` 务必核对清楚——若日志里的 `input` 已包含缓存读取 token，须设为 `true`（或在 `scan()` 内扣减后设为 `false`），否则成本会虚高数倍；`watchPaths()` 返回该来源需要监听的日志根目录列表，供 FSEvents 事件驱动实时速率探测与按需刷新使用。
 2. 在 `collector/parsers/index.mjs` 注册工厂函数。
 3. 在 `collector/tests/parsers.test.mjs` 补充 fixture 单元测试，并运行 `node --test collector/tests/parsers.test.mjs`。
 

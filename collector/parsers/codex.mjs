@@ -38,6 +38,7 @@ export function create(env = process.env) {
   return {
     ...meta,
     detect: () => bases().length > 0,
+    watchPaths: () => bases(),
     scan() {
       const rows = [];
       const seenNames = new Set();

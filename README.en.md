@@ -18,8 +18,8 @@ You run several AI coding agents every day — Claude Code, Codex, Gemini CLI, a
 
 ## Why AITokenBar
 
-- **Native & minimal**: Pure Swift + AppKit, zero third-party Swift dependencies. The menu bar shows plain text only (no capsule, no border, no background), and the popover is a native macOS frosted-glass panel that stays out of your way.
-- **28 sources covered**: 26 built-in parsers expanding to **28 agent sources** — **3 verified on real machines** and **25 implemented from documented public formats**, clearly labelled as such below. Agents not detected on your machine are hidden automatically — no empty shells.
+- **Native & minimal**: Pure Swift + AppKit, zero third-party Swift dependencies. The menu bar shows plain text only (no capsule, no border, no background), and the popover is a native macOS frosted-glass panel that stays out of your way. Driven by kernel FSEvents with zero idle child processes and zero background polling.
+- **30 sources covered**: 27 built-in parsers expanding to **30 agent sources** — **4 verified on real machines** and **26 implemented from documented public formats**, clearly labelled as such below. Agents not detected on your machine are hidden automatically — no empty shells.
 - **Zero-intrusion & privacy-first**: It never signs into any of your accounts, never reads credentials, never sniffs traffic, and **never reads your prompts, replies, code, or reasoning traces**. It only reads token counts, timestamps, and model names from log files those tools already wrote to your disk.
 - **Offline-ready**: Built-in official API list prices are the single source of truth, and `AITOKENBAR_OFFLINE=1` makes it fully offline. When online, its only network activity is a single read-only GET of LiteLLM's public pricing JSON in the background (an ETag conditional check on launch, then every 12 hours while running) on a separate queue — it never blocks collection or the UI.
 - **Honest cost semantics**: Pay-as-you-go cost is kept strictly separate from **subscription-equivalent API cost** (subscription tools converted at official list prices — not your actual bill). Models with no known pricing are listed with a warning, never silently counted as $0.
@@ -107,17 +107,18 @@ node --test collector/tests/parsers.test.mjs
 
 ---
 
-## Supported Agents (28 sources / 26 parsers)
+## Supported Agents (30 sources / 27 parsers)
 
-### Verified on real machines (3)
+### Verified on real machines (4)
 
 | Agent | Vendor | Billing | Notes |
 | :--- | :--- | :--- | :--- |
 | **Antigravity** | Google | Subscription | Counts `MODEL` rows only; `cache_read` kept separate from `input` |
 | **DSH** | DeepSeek | Pay-as-you-go | Multi-frame zstd decompression; built-in peak/off-peak pricing |
 | **WorkBuddy** | Tencent | Subscription | `input` already includes `cached_tokens`; deducted automatically to avoid double counting |
+| **Trae** | ByteDance | Subscription | Decrypts the local SQLCipher database (including WAL) per page using the community-documented key (`Oh-My-Trae/trae-db-decrypt`); reads only `token_usage`, timestamps, and model names (never message bodies or `encrypted_model_params`), and skips the entire file if HMAC verification fails |
 
-### Implemented from documented public formats (25 — fixture unit tests only; real-machine reports welcome)
+### Implemented from documented public formats (26 — fixture unit tests only; real-machine reports welcome)
 
 | Agent | Vendor | Billing | Data source / notes |
 | :--- | :--- | :--- | :--- |
@@ -140,7 +141,8 @@ node --test collector/tests/parsers.test.mjs
 | **Qwen Code** | Alibaba | Subscription | Prefers `usage` logs; falls back to `chats` |
 | **Amp** | Sourcegraph | Subscription | Prefers `ledger`; dedupes within a single scan |
 | **Grok Build** | xAI | Subscription | Uses `turn_completed`; splits cache out of `input` |
-| **Qoder CLI** | Alibaba | Subscription | Merges by `message.id`; international and China editions accounted separately |
+| **Qoder** | Alibaba | Subscription | International edition (`~/.qoder`); CLI uses raw tokens, desktop derives input tokens via `context_usage_ratio × contextWindow` (or measured tokens/credit per model) and opts out of cache-hit-rate denominator |
+| **Qoder CN** | Alibaba | Subscription | China edition (`~/.qoder-cn`); tracked separately from the international edition |
 | **Goose** | Block | Pay-as-you-go | Prefers the `accumulated` column; whole-session snapshots overwrite by id |
 | **Zed** | Zed | Subscription | Decompresses zstd blobs in `threads.db`; trusts `cumulative` |
 | **Droid** | Factory | Subscription | Reads whole-session totals from `.settings.json`; normalizes model names |
@@ -149,18 +151,16 @@ node --test collector/tests/parsers.test.mjs
 
 ---
 
-## Explicitly Unsupported Agents (9)
+## Explicitly Unsupported Agents (7)
 
 Unsupported means unsupported — no guesswork estimates:
 
 | Agent | Why not |
 | :--- | :--- |
-| **Trae** | Its usage database is SQLCipher-encrypted; supporting it would require reverse-engineering the key |
 | **Cursor** | No complete per-request token detail in the local database; third-party estimates can differ from the official dashboard by orders of magnitude |
 | **Windsurf** | No public schema; only heuristic parsing would be possible, which is unreliable |
 | **Aider** | Writes Markdown chat logs only, with no token fields |
 | **Kiro / Amazon Q** | Usage is metered server-side by AWS; locally only context percentages exist, and we don't estimate |
-| **Qoder IDE** | Records credits only, which cannot be converted to tokens (Qoder CLI is supported) |
 | **Copilot IDE** | Quota counters only; no per-request tokens locally (Copilot CLI is supported) |
 | **iFlow CLI** | Sessions live in `~/.iflow/projects`, but the usage field names are not confirmed on a real machine yet — we don't guess |
 | **CodeGeeX (Zhipu IDE plugin)** | Only writes `~/.codegeex/logs/` with `CODEGEEX_DEV_MODE` on, and those logs have no token fields; usage exists only in Zhipu's console |
@@ -185,7 +185,7 @@ AITokenBar keeps **code/script directories** separate from the **runtime data di
 
 - **Runtime data directory** (fixed at `~/Library/Application Support/AITokenBar/`):
   - `aitokenbar.db` — SQLite store of aggregated records (idempotent `dedup`)
-  - `summary.json` — aggregated result the menu bar app reads/refreshes every 90 seconds
+  - `summary.json` — aggregated result refreshed on FSEvents file-activity events (at most once every 5 minutes while active, zero polling when idle)
   - `scan-state.json` — latest scan state and the list of supported sources
   - `pricing-litellm.json` — optional LiteLLM pricing cache (with `etag` and `fetchedAt`)
 - **Collector directory** (auto-detected in this order):
@@ -207,8 +207,8 @@ Common environment variables:
 ## Contributing a New Parser
 
 1. Implement and export `create(env)` in `collector/parsers/<id>.mjs`. The returned object must include:
-   `{ id, label, vendor, subscription, inputIncludesCache, verified, docs, detect(), scan() }`
-   Get `inputIncludesCache` right: if the tool's logged `input` already includes cache-read tokens, set it to `true` (or deduct inside `scan()` and set it to `false`) — otherwise costs will be inflated several-fold.
+   `{ id, label, vendor, subscription, inputIncludesCache, verified, docs, detect(), watchPaths(), scan() }`
+   Get `inputIncludesCache` right: if the tool's logged `input` already includes cache-read tokens, set it to `true` (or deduct inside `scan()` and set it to `false`) — otherwise costs will be inflated several-fold; `watchPaths()` returns the log root directories used by FSEvents for live speed tracking and activity-based refresh.
 2. Register the factory in `collector/parsers/index.mjs`.
 3. Add fixture unit tests in `collector/tests/parsers.test.mjs` and run `node --test collector/tests/parsers.test.mjs`.
 

@@ -10,7 +10,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { HOME, walk, readJsonLines, parseTs, toInt, pickNum, pickStr, row } from '../lib.mjs';
+import { HOME, walk, isDir, readJsonLines, parseTs, toInt, pickNum, pickStr, row } from '../lib.mjs';
 
 export const meta = {
   id: 'qwen-code',
@@ -99,6 +99,11 @@ export function create(env = process.env) {
       } catch {
         return false;
       }
+    },
+    watchPaths() {
+      if (!isDir(base)) return [];
+      const sub = [path.join(base, 'usage'), path.join(base, 'projects')].filter(isDir);
+      return sub.length > 0 ? sub : [base];
     },
     scan() {
       const rows = [];

@@ -1274,3 +1274,83 @@ test('定价: doubao-seed-code 按输入长度分档，整笔请求用同一档�
     ),
   );
 });
+
+test('trae: WAL salt 失配时停止回放，不把上一轮旧帧覆写到新页上', () => {
+  const key = Buffer.from('3605f6691095a993f03d5009c918352ef5be31ae31e8f000212b81ff058da773', 'hex');
+  const PAGE = 4096;
+  const RESERVE = 80;
+  const IV_OFF = PAGE - RESERVE;
+  const HMAC_OFF = PAGE - 64;
+  const FRAME_HDR = 24;
+  const WAL_HDR = 32;
+
+  const basePlain = Buffer.alloc(PAGE * 2, 0x11);
+  const encDb = encryptPages(basePlain, key);
+  const salt = encDb.subarray(0, 16);
+  const macKey = crypto.pbkdf2Sync(key, Buffer.from(salt.map((b) => b ^ 0x3a)), 2, 32, 'sha512');
+
+  const encPage = (pageNo, contentBuf) => {
+    const start = pageNo === 1 ? 16 : 0;
+    const data = contentBuf.subarray(start, IV_OFF);
+    const iv = crypto.randomBytes(16);
+    const c = crypto.createCipheriv('aes-256-cbc', key, iv);
+    c.setAutoPadding(false);
+    const enc = Buffer.concat([c.update(data), c.final()]);
+    const le = Buffer.alloc(4);
+    le.writeUInt32LE(pageNo);
+    const mac = crypto.createHmac('sha512', macKey).update(enc).update(iv).update(le).digest();
+    const out = Buffer.alloc(PAGE);
+    if (pageNo === 1) salt.copy(out, 0);
+    enc.copy(out, start);
+    iv.copy(out, IV_OFF);
+    mac.copy(out, HMAC_OFF);
+    return out;
+  };
+
+  // WAL 头：magic=0x377f0682, pageSize=4096, 当前 salt=0xaaaa...
+  const wal = Buffer.alloc(WAL_HDR + 2 * (FRAME_HDR + PAGE));
+  wal.writeUInt32BE(0x377f0682, 0);
+  wal.writeUInt32BE(3007000, 4);
+  wal.writeUInt32BE(PAGE, 8);
+  const curSalt = Buffer.from('aaaaaaaa11111111', 'hex');
+  const staleSalt = Buffer.from('bbbbbbbb22222222', 'hex');
+  curSalt.copy(wal, 16);
+
+  // 帧 0（当前轮有效提交）：把第 2 页写成 0x22
+  const f0 = WAL_HDR;
+  wal.writeUInt32BE(2, f0);
+  wal.writeUInt32BE(2, f0 + 4);
+  curSalt.copy(wal, f0 + 8);
+  encPage(2, Buffer.alloc(PAGE, 0x22)).copy(wal, f0 + FRAME_HDR);
+
+  // 帧 1（上一轮残留旧提交，salt 不匹配但 HMAC 合法）：试图把第 2 页覆写成 0x99
+  const f1 = WAL_HDR + FRAME_HDR + PAGE;
+  wal.writeUInt32BE(2, f1);
+  wal.writeUInt32BE(2, f1 + 4);
+  staleSalt.copy(wal, f1 + 8);
+  encPage(2, Buffer.alloc(PAGE, 0x99)).copy(wal, f1 + FRAME_HDR);
+
+  const dec = traeDecryptDb(encDb, wal);
+  assert.ok(dec);
+  assert.equal(dec[PAGE + 10], 0x22);
+});
+
+test('qoder: 桌面端同一 message.id 先 0 credits 后正 credits 时保留后者', () => {
+  const root = path.join(tmp(), '.qoder');
+  writeLines(path.join(root, 'projects', 'p', 's.jsonl'), [
+    { type: 'runtime-config', sessionId: 'sess1', contextWindow: 1000000 },
+    { type: 'assistant', sessionId: 'sess1', timestamp: '2026-12-01T10:00:00Z', message: { id: 'm1', model: 'mmodel_latest', usage: { request_id: 'r1', input_tokens: 0, output_tokens: 0, credits: 0, context_usage_ratio: 0 } } },
+    { type: 'assistant', sessionId: 'sess1', timestamp: '2026-12-01T10:00:01Z', message: { id: 'm1', model: 'mmodel_latest', usage: { request_id: 'r1', input_tokens: 0, output_tokens: 0, credits: 3, context_usage_ratio: 0.03 } } },
+  ]);
+  const rows = qoderCli({ QODER_CONFIG_DIR: root }, 'intl').scan();
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].input, 30000);
+});
+
+test('注册表: 全部 parser 均实现 watchPaths 且空环境不抛异常', () => {
+  const emptyEnv = { HOME: tmp(), XDG_DATA_HOME: tmp(), VSCODE_USER_DIRS: tmp() };
+  for (const p of createParsers(emptyEnv)) {
+    assert.equal(typeof p.watchPaths, 'function', `${p.id} 缺少 watchPaths`);
+    assert.ok(Array.isArray(p.watchPaths()), `${p.id}.watchPaths() 应返回数组`);
+  }
+});

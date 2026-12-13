@@ -9,7 +9,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { HOME, walk, readJsonLines, parseTs, toInt, pickStr, row } from '../lib.mjs';
+import { HOME, walk, isDir, readJsonLines, parseTs, toInt, pickStr, row } from '../lib.mjs';
 
 function makeMeta(id, label, docs) {
   return {
@@ -45,6 +45,7 @@ export function create(env = process.env, variant = 'pi') {
         return false;
       }
     },
+    watchPaths: () => (isDir(base) ? [base] : []),
     scan() {
       const rows = [];
       const files = walk(base, (p) => p.endsWith('.jsonl'));

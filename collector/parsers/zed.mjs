@@ -15,7 +15,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
-import { HOME, xdgDataHome, openSqliteReadOnly, parseTs, toInt, pickStr, row } from '../lib.mjs';
+import { HOME, xdgDataHome, isDir, openSqliteReadOnly, parseTs, toInt, pickStr, row } from '../lib.mjs';
 
 export const meta = {
   id: 'zed',
@@ -84,6 +84,7 @@ export function create(env = process.env) {
   return {
     ...meta,
     detect: () => dbFiles().length > 0,
+    watchPaths: () => [...new Set(dbFiles().map((p) => path.dirname(p)))].filter(isDir),
     scan() {
       const rows = [];
 

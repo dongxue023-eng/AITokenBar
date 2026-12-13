@@ -7,7 +7,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { HOME, walk, readJson, parseTs, toInt, pickStr, row } from '../lib.mjs';
+import { HOME, walk, isDir, readJson, parseTs, toInt, pickStr, row } from '../lib.mjs';
 
 export const meta = {
   id: 'cline',
@@ -31,6 +31,7 @@ export function create(env = process.env) {
         return false;
       }
     },
+    watchPaths: () => (isDir(base) ? [base] : []),
     scan() {
       const rows = [];
       const files = walk(base, (p) => p.endsWith('.messages.json'));

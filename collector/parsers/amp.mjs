@@ -57,6 +57,7 @@ export function create(env = process.env) {
   return {
     ...meta,
     detect: () => threadDirs().length > 0,
+    watchPaths: () => threadDirs(),
     scan() {
       const rows = [];
       for (const dir of threadDirs()) {

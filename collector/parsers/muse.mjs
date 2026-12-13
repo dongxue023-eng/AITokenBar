@@ -12,7 +12,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { xdgDataHome, walk, readJsonLines, parseTs, toInt, pickStr, row } from '../lib.mjs';
+import { xdgDataHome, walk, isDir, readJsonLines, parseTs, toInt, pickStr, row } from '../lib.mjs';
 
 export const meta = {
   id: 'muse',
@@ -42,6 +42,7 @@ export function create(env = process.env) {
         return false;
       }
     },
+    watchPaths: () => (isDir(base) ? [base] : []),
     scan() {
       const rows = [];
 

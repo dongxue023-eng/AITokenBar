@@ -8,7 +8,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { HOME, listDirs, readJsonLines, parseTs, toInt, row } from '../lib.mjs';
+import { HOME, listDirs, isDir, readJsonLines, parseTs, toInt, row } from '../lib.mjs';
 
 export const meta = {
   id: 'copilot-cli',
@@ -30,6 +30,7 @@ export function create(env = process.env) {
   return {
     ...meta,
     detect: () => sessionDirs().length > 0,
+    watchPaths: () => (isDir(base) ? [base] : []),
     scan() {
       const rows = [];
 

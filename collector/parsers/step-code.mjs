@@ -25,7 +25,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { HOME, walk, readJsonLines, parseTs, toInt, pickStr, row } from '../lib.mjs';
+import { HOME, walk, isDir, readJsonLines, parseTs, toInt, pickStr, row } from '../lib.mjs';
 
 const CURRENT_VERSION = 3;
 
@@ -98,6 +98,7 @@ export function create(env = process.env) {
   return {
     ...meta,
     detect: () => files().length > 0,
+    watchPaths: () => roots.filter(isDir),
     scan() {
       const rows = [];
 

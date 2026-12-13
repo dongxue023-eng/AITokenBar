@@ -9,7 +9,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { HOME, walk, listDirs, readJsonLines, readJson, parseTs, toInt, row } from '../lib.mjs';
+import { HOME, walk, listDirs, isDir, readJsonLines, readJson, parseTs, toInt, row } from '../lib.mjs';
 
 export const meta = {
   id: 'gemini-cli',
@@ -53,6 +53,7 @@ export function create(env = process.env) {
         return false;
       }
     },
+    watchPaths: () => (isDir(root) ? [root] : []),
     scan() {
       const rows = [];
       const seen = new Map(); // 消息 id -> row（后写覆盖，tokens 相同所以等价）

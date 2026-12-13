@@ -17,6 +17,7 @@ import {
   HOME,
   xdgDataHome,
   walk,
+  isDir,
   readJson,
   openSqliteReadOnly,
   parseTs,
@@ -52,6 +53,13 @@ export function createFamily(meta, resolvePaths, env = process.env) {
   return {
     ...meta,
     detect: () => dbFiles().length > 0 || storageDirs().length > 0,
+    watchPaths: () =>
+      [
+        ...new Set([
+          ...dbFiles().map((p) => path.dirname(p)),
+          ...storageDirs().map((d) => path.join(d, 'message')),
+        ]),
+      ].filter(isDir),
     scan() {
       const rows = [];
 

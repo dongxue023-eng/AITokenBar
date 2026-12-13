@@ -103,6 +103,8 @@ function writeRows(db, rows) {
 function main() {
   const t0 = Date.now();
   const db = openDb();
+  // qoder-cli 已拆分为 qoder 与 qoder-cn，清理旧来源残留以免升级后重复计数。
+  db.exec(`DELETE FROM usage WHERE source = 'qoder-cli'`);
   const parsers = createParsers();
 
   const report = {};

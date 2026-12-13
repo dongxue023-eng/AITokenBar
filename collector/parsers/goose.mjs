@@ -12,7 +12,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { HOME, xdgDataHome, openSqliteReadOnly, parseTs, pickStr, row } from '../lib.mjs';
+import { HOME, xdgDataHome, isDir, openSqliteReadOnly, parseTs, pickStr, row } from '../lib.mjs';
 
 export const meta = {
   id: 'goose',
@@ -45,6 +45,7 @@ export function create(env = process.env) {
   return {
     ...meta,
     detect: () => dbFiles().length > 0,
+    watchPaths: () => [...new Set(dbFiles().map((p) => path.dirname(p)))].filter(isDir),
     scan() {
       const rows = [];
 

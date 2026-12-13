@@ -8,7 +8,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { HOME, walk, readJsonLines, parseTs, toInt, pickNum, pickStr, row } from '../lib.mjs';
+import { HOME, walk, isDir, readJsonLines, parseTs, toInt, pickNum, pickStr, row } from '../lib.mjs';
 
 export const meta = {
   id: 'minimax-code',
@@ -39,6 +39,7 @@ export function create(env = process.env) {
         return false;
       }
     },
+    watchPaths: () => (isDir(base) ? [base] : []),
     scan() {
       const seen = new Map(); // message_id -> row
 

@@ -152,7 +152,16 @@ function underAny(file, roots) {
 }
 
 /** 只有这些扩展名可能是用量数据；.lock / .tmp / .log 等高频写入直接忽略。 */
-const DATA_EXTENSIONS = new Set(['.jsonl', '.json', '.zst', '.zstd', '.db', '.db-wal']);
+const DATA_EXTENSIONS = new Set([
+  '.jsonl',
+  '.json',
+  '.zst',
+  '.zstd',
+  '.db',
+  '.db-wal',
+  '.sqlite',
+  '.sqlite-wal',
+]);
 
 function isDataPath(file) {
   return DATA_EXTENSIONS.has(path.extname(file).toLowerCase());

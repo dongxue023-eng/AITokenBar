@@ -38,6 +38,7 @@ export function create(env = process.env) {
   return {
     ...meta,
     detect: () => roots().length > 0,
+    watchPaths: () => roots(),
     scan() {
       const files = roots().flatMap((r) => walk(r, (p) => p.endsWith('.jsonl')));
       const best = new Map(); // message.id -> row

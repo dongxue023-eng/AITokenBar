@@ -64,12 +64,21 @@ function writePlain(out, pageNo, plain) {
 }
 
 function walCommit(wal) {
+  if (wal.length < WAL_HEADER) return null;
+  const magic = wal.readUInt32BE(0);
+  if (magic !== 0x377f0682 && magic !== 0x377f0683) return null;
+  if (wal.readUInt32BE(8) !== PAGE) return null;
+  const hdrSalt = wal.subarray(16, 24);
   const frameSize = FRAME_HEADER + PAGE;
   const frames = Math.floor((wal.length - WAL_HEADER) / frameSize);
   let lastCommit = -1;
   let dbSize = 0;
   for (let i = 0; i < frames; i++) {
-    const size = wal.readUInt32BE(WAL_HEADER + i * frameSize + 4);
+    const off = WAL_HEADER + i * frameSize;
+    // SQLite checkpoint 重置 WAL 时不会截断文件，只更新 header salt1/salt2；
+    // 遇到 salt 不匹配的帧说明已到上一轮遗留帧，必须立刻停止，否则会把旧页覆写回来。
+    if (!wal.subarray(off + 8, off + 16).equals(hdrSalt)) break;
+    const size = wal.readUInt32BE(off + 4);
     if (size > 0) {
       lastCommit = i;
       dbSize = size;
@@ -93,7 +102,7 @@ export function decryptDb(dbBuf, walBuf) {
     writePlain(out, i + 1, plain);
   }
 
-  // WAL 里是尚未 checkpoint 的新页：只应用到最后一次 commit，页号大的覆盖旧的。
+  // WAL 里是尚未 checkpoint 的新页：只应用到最后一次有效 commit，页号大的覆盖旧的。
   if (wal && wal.lastCommit >= 0) {
     for (let i = 0; i <= wal.lastCommit; i++) {
       const off = WAL_HEADER + i * wal.frameSize;
@@ -104,7 +113,8 @@ export function decryptDb(dbBuf, walBuf) {
         pageNo,
         macKey,
       );
-      if (plain) writePlain(out, pageNo, plain);
+      if (!plain) return null;
+      writePlain(out, pageNo, plain);
     }
   }
 
@@ -183,7 +193,7 @@ export function create(env = process.env) {
         walSt ? fs.readFileSync(`${file}-wal`) : null,
       );
       if (plain) {
-        fs.writeFileSync(tmpFile, plain);
+        fs.writeFileSync(tmpFile, plain, { mode: 0o600 });
         db = new DatabaseSync(tmpFile, { readOnly: true });
         rows = turnsToRows(
           db

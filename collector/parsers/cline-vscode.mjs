@@ -6,7 +6,7 @@
 // 口径：tokensIn 不含缓存读取，缓存单独给 cacheReads / cacheWrites。
 
 import path from 'node:path';
-import { vscodeUserDirs, listDirs, readJson, parseTs, toInt, pickNum, pickStr, row } from '../lib.mjs';
+import { vscodeUserDirs, listDirs, isDir, readJson, parseTs, toInt, pickNum, pickStr, row } from '../lib.mjs';
 
 const EXTENSIONS = [
   { id: 'saoudrizwan.claude-dev', label: 'Cline' },
@@ -41,6 +41,10 @@ export function create(env = process.env, ext = EXTENSIONS[0]) {
   return {
     ...meta,
     detect: () => taskDirs().length > 0,
+    watchPaths: () =>
+      vscodeUserDirs(env)
+        .map((userDir) => path.join(userDir, 'globalStorage', ext.id, 'tasks'))
+        .filter(isDir),
     scan() {
       const rows = [];
       for (const dir of taskDirs()) {

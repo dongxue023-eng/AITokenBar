@@ -11,7 +11,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { HOME, walk, readJson, readJsonLines, parseTs, toInt, pickStr, row } from '../lib.mjs';
+import { HOME, walk, isDir, readJson, readJsonLines, parseTs, toInt, pickStr, row } from '../lib.mjs';
 
 export const meta = {
   id: 'grok',
@@ -36,6 +36,7 @@ export function create(env = process.env) {
         return false;
       }
     },
+    watchPaths: () => (isDir(sessionsDir) ? [sessionsDir] : []),
     scan() {
       const rows = [];
       for (const f of walk(sessionsDir, (p) => path.basename(p) === 'updates.jsonl')) {

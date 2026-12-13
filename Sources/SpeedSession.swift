@@ -29,12 +29,15 @@ final class SpeedSession {
     private var debounceTimer: Timer?
     private var idleTimer: Timer?
     private var fallbackTimer: Timer?
+    private var decayTimer: Timer?
+    private var lastWasActive = false
     private var lastSend = Date.distantPast
     private var lastEvent = Date()
     private var isStopped = false
 
     func start() {
         isStopped = false
+        fallbackTimer?.invalidate()
         fallbackTimer = Timer.scheduledTimer(withTimeInterval: Self.fallbackInterval, repeats: true) { [weak self] _ in
             guard let self = self, !self.isStopped else { return }
             guard Date().timeIntervalSince(self.lastEvent) >= Self.fallbackQuiet else { return }
@@ -117,6 +120,8 @@ final class SpeedSession {
         debounceTimer = nil
         idleTimer?.invalidate()
         idleTimer = nil
+        decayTimer?.invalidate()
+        decayTimer = nil
         pending.removeAll()
         outHandle?.readabilityHandler = nil
         outHandle = nil
@@ -126,16 +131,20 @@ final class SpeedSession {
             process = nil
             if p.isRunning { p.terminate() }
         }
+        emitDecayIfNeeded()
     }
 
     /// 进程自己退出后的清理（terminationHandler）。
     private func cleanup() {
+        decayTimer?.invalidate()
+        decayTimer = nil
         outHandle?.readabilityHandler = nil
         outHandle = nil
         try? inHandle?.close()
         inHandle = nil
         process = nil
         buffer.removeAll(keepingCapacity: false)
+        emitDecayIfNeeded()
     }
 
     // MARK: - 收发
@@ -179,9 +188,33 @@ final class SpeedSession {
                 self.buffer.removeSubrange(self.buffer.startIndex..<range.upperBound)
                 guard !line.isEmpty,
                       let snap = try? JSONDecoder().decode(LiveSpeedSnapshot.self, from: line) else { continue }
-                self.onSnapshot?(snap)
+                self.handleSnapshot(snap)
             }
         }
+    }
+
+    private func handleSnapshot(_ snap: LiveSpeedSnapshot) {
+        if snap.active && snap.tokPerSec >= 0.1 {
+            lastWasActive = true
+            decayTimer?.invalidate()
+            // --stream 不再定时轮询，若文件停止写入，12 秒滑动窗口到期后由 App 侧主动触发归零回落。
+            decayTimer = Timer.scheduledTimer(withTimeInterval: 12.0, repeats: false) { [weak self] _ in
+                self?.emitDecayIfNeeded(source: snap.source, model: snap.model)
+            }
+        } else {
+            lastWasActive = false
+            decayTimer?.invalidate()
+            decayTimer = nil
+        }
+        onSnapshot?(snap)
+    }
+
+    private func emitDecayIfNeeded(source: String? = nil, model: String? = nil) {
+        guard lastWasActive else { return }
+        lastWasActive = false
+        decayTimer?.invalidate()
+        decayTimer = nil
+        onSnapshot?(LiveSpeedSnapshot(tokPerSec: 0, active: false, windowTokens: 0, source: source, model: model))
     }
 
     private func resetIdleTimer() {

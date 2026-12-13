@@ -13,7 +13,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { HOME, walk, readJsonLines, readJson, parseTs, toInt, pickStr, row } from '../lib.mjs';
+import { HOME, walk, isDir, readJsonLines, readJson, parseTs, toInt, pickStr, row } from '../lib.mjs';
 
 export const meta = {
   id: 'kimi',
@@ -40,6 +40,7 @@ export function create(env = process.env) {
   return {
     ...meta,
     detect: () => homes.length > 0,
+    watchPaths: () => homes.map((h) => path.join(h, 'sessions')).filter(isDir),
     scan() {
       const rows = [];
 

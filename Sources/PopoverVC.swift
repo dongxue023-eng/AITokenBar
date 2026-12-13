@@ -131,19 +131,47 @@ final class PopoverVC: NSViewController {
         return line
     }
 
+    private final class TintedBarView: NSView {
+        var fillColor: NSColor {
+            didSet { applyColor() }
+        }
+
+        init(color: NSColor) {
+            self.fillColor = color
+            super.init(frame: .zero)
+            wantsLayer = true
+            layer?.cornerRadius = 2
+            applyColor()
+        }
+
+        required init?(coder: NSCoder) {
+            fatalError("init(coder:) has not been implemented")
+        }
+
+        override func viewDidChangeEffectiveAppearance() {
+            super.viewDidChangeEffectiveAppearance()
+            applyColor()
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            applyColor()
+        }
+
+        private func applyColor() {
+            effectiveAppearance.performAsCurrentDrawingAppearance {
+                layer?.backgroundColor = fillColor.cgColor
+            }
+        }
+    }
+
     private func bar(fraction: Double, color: NSColor) -> NSView {
-        let track = NSView()
+        let track = TintedBarView(color: NSColor.quaternaryLabelColor.withAlphaComponent(0.35))
         track.translatesAutoresizingMaskIntoConstraints = false
-        track.wantsLayer = true
-        track.layer?.backgroundColor = NSColor.quaternaryLabelColor.withAlphaComponent(0.35).cgColor
-        track.layer?.cornerRadius = 2
         track.heightAnchor.constraint(equalToConstant: 4).isActive = true
 
-        let fill = NSView()
+        let fill = TintedBarView(color: color)
         fill.translatesAutoresizingMaskIntoConstraints = false
-        fill.wantsLayer = true
-        fill.layer?.backgroundColor = color.cgColor
-        fill.layer?.cornerRadius = 2
         track.addSubview(fill)
         NSLayoutConstraint.activate([
             fill.leadingAnchor.constraint(equalTo: track.leadingAnchor),
